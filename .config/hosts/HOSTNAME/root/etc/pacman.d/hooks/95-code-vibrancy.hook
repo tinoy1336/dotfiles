@@ -1,0 +1,9 @@
+[Trigger]
+Type = Package
+Operation = Upgrade
+Target = vscodium-bin
+
+[Action]
+Description = Re-apply Vibrancy Continued window patches after VSCodium update
+When = PostTransaction
+Exec = /home/tinoy/.local/share/code-vibrancy/vibrancy-reapply.sh
