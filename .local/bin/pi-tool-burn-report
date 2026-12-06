@@ -67,9 +67,9 @@ const seenCalls = new Set(); // call ids already counted (resume/fork copies sha
 // only cost the first attempt; low switch rate = the redirect is wrong or the
 // habit is stronger than the instruction.
 const follow = { retry: 0, switch: 0, end: 0, byTool: {} };
-/** First command word, ignoring leading VAR=val assignments. */
-const firstWord = (cmd) =>
-  (cmd || "").trim().split(/\s+/).filter((x) => x && !/^[A-Z_][A-Z0-9_]*=/.test(x))[0] || "";
+/** A command compared as text: whitespace collapsed, so a re-issue that only
+ *  re-wraps the same line still counts as the same command. */
+const cmdKey = (cmd) => (cmd || "").trim().replace(/\s+/g, " ");
 const BLOCK_RE = /^(R1:|R2:)|blocked segment:|resolves outside the project root|blocked by security policy|File access blocked/;
 
 for (const f of files) {
@@ -162,7 +162,9 @@ for (const f of files) {
       // is the same one; a different command is ordinary work that happens to
       // use bash too, and counting it as a rejected redirect overstates the
       // failure the block represents.
-      const same = seq[i].name === "bash" && firstWord(next.cmd) === firstWord(seq[i].cmd);
+      // Whole command, not its first word: nearly every bash command starts
+      // with `cd`, so a first-word test reports a retry for almost anything.
+      const same = seq[i].name === "bash" && cmdKey(next.cmd) === cmdKey(seq[i].cmd);
       if (seq[i].name === "bash" && !same) { t.switch++; follow.switch++; }
       else {
         t.retry++;
