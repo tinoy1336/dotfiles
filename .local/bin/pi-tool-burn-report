@@ -3,7 +3,7 @@
  * pi-tool-burn-report — how efficiently conversations spend context on tool
  * output, measured over pi session logs.
  *
- * Usage: pi-tool-burn-report [days]   (default 30, `all` for the whole store)
+ * Usage: pi-tool-burn-report [days|all] [--no-cache]   (default 30 days)
  *
  * The report answers three questions and nothing else:
  *   - what does a session cost (MB per parent session, per active day), and are
@@ -21,29 +21,40 @@
  * describe where bytes sit, not whether the spend is efficient, and reading
  * them costs a hand re-derivation every time.
  *
- * Results are deduped by tool-call id and sessions by session id: a resumed,
- * forked or delegated session copies history into a new .jsonl, so the same
- * call and the same session appear in several files.
+ * CACHE: the expensive half is JSON-parsing every transcript. Each file's
+ * parsed metrics are kept in `~/.cache/pi-tool-burn/parse-<version>.json`
+ * against that file's identity (size + mtime), so a repeat run re-parses only
+ * the transcripts that changed and an `all` report over the whole store costs
+ * the stat call per file. A session is deduped by keeping its LARGEST
+ * transcript: a resumed or continued session appends to a copy that contains
+ * everything the earlier file held, so the largest copy is the superset and no
+ * per-call id list has to be cached. The entry shape carries the version, so a
+ * change to what an entry holds discards the whole cache instead of
+ * mis-reading it.
  */
 const { execSync } = require("node:child_process");
 const fs = require("node:fs");
 
+const CACHE_VERSION = 1;
+const CACHE_DIR = `${process.env.HOME || process.env.USERPROFILE}/.cache/pi-tool-burn`;
+const CACHE_FILE = `${CACHE_DIR}/parse-${CACHE_VERSION}.json`;
+
 const args = process.argv.slice(2);
+const noCache = args.includes("--no-cache");
+const positional = args.filter((a) => a !== "--no-cache");
 if (args.includes("-h") || args.includes("--help")) {
-  console.log("usage: pi-tool-burn-report [days|all]    (default 30)");
+  console.log("usage: pi-tool-burn-report [days|all] [--no-cache]    (default 30)");
   process.exit(0);
 }
-if (args.length > 1 || (args.length === 1 && args[0] !== "all" && !/^\d+$/.test(args[0]))) {
-  console.error(`pi-tool-burn-report: expected at most one day count, got: ${args.join(" ")}`);
-  console.error("usage: pi-tool-burn-report [days|all]    (default 30)");
+if (positional.length > 1 || (positional.length === 1 && positional[0] !== "all" && !/^\d+$/.test(positional[0]))) {
+  console.error(`pi-tool-burn-report: expected at most one day count, got: ${positional.join(" ")}`);
+  console.error("usage: pi-tool-burn-report [days|all] [--no-cache]    (default 30)");
   process.exit(2);
 }
-const DAYS = args[0] === "all" ? null : parseInt(args[0] || "30", 10);
-const BASE = process.env.HOME + "/.pi/agent/sessions";
+const DAYS = positional[0] === "all" ? null : parseInt(positional[0] || "30", 10);
+const BASE = `${process.env.HOME}/.pi/agent/sessions`;
 const MTIME = DAYS === null ? "" : `-mtime -${DAYS}`;
-const files = execSync(
-  `find ${BASE} -name '*.jsonl' ${MTIME} -not -path '*subagent-artifacts*'`,
-)
+const files = execSync(`find ${BASE} -name '*.jsonl' ${MTIME} -not -path '*subagent-artifacts*'`)
   .toString()
   .trim()
   .split("\n")
@@ -70,63 +81,45 @@ function isoWeek(date) {
   d.setUTCDate(d.getUTCDate() - day + 1);
   const monday = d;
   const sunday = new Date(monday.getTime() + 6 * 86400000);
-  const fmt = (x) => `${String(x.getUTCMonth() + 1).padStart(2, "0")}-${String(x.getUTCDate()).padStart(2, "0")}`;
+  const fmt = (x) =>
+    `${String(x.getUTCMonth() + 1).padStart(2, "0")}-${String(x.getUTCDate()).padStart(2, "0")}`;
   return {
     key: monday.toISOString().slice(0, 10),
     label: `${monday.toISOString().slice(0, 4)}-${fmt(monday)}..${fmt(sunday)}`,
   };
 }
 
-const W = new Map(); // week key → metrics
-const weekLabel = new Map();
-const metric = () => ({
-  sessions: new Set(),
-  days: new Set(),
-  childRuns: new Set(),
-  parentBytes: 0,
-  childBytes: 0,
-  tool: {},
-  ctxBytes: 0,
-  readBytes: 0,
-  readCalls: 0,
-  bigReadBytes: 0,
-  dupWindowBytes: 0,
-  blocks: 0,
-  blockedSwitch: 0,
-  blockedRetry: 0,
-  blockedEnd: 0,
-  rules: {},
-  calls: 0,
-});
-const seenCalls = new Set(); // tool-call ids already counted
-
-let oldest = null;
-let newest = null;
-
-for (const file of files) {
-  const stamp = file.match(/(\d{4}-\d{2}-\d{2})T/);
-  if (!stamp) continue;
-  const date = new Date(`${stamp[1]}T00:00:00Z`);
-  if (Number.isNaN(date.getTime())) continue;
-  const wk = isoWeek(date);
-  if (!W.has(wk.key)) W.set(wk.key, metric());
-  weekLabel.set(wk.key, wk.label);
-  const m = W.get(wk.key);
-  if (oldest === null || date < oldest) oldest = date;
-  if (newest === null || date > newest) newest = date;
-
-  // A delegated run keeps its own session file under the parent's directory
-  // (<session>/<run>/run-<n>/session.jsonl): its output is the child's spend.
-  const isChild = /\/run-\d+\//.test(file);
-
+/** Parse one transcript into the scalars the report sums. Everything here is
+ *  per-file, so it is exactly what the cache stores. */
+function parseFile(file) {
+  const stat = fs.statSync(file);
+  const entry = {
+    sig: `${stat.size}:${Math.round(stat.mtimeMs)}`,
+    results: 0,
+    sessionId: file,
+    date: null,
+    isChild: /\/run-\d+\//.test(file),
+    parentBytes: 0,
+    childBytes: 0,
+    tool: {},
+    ctxBytes: 0,
+    readBytes: 0,
+    readCalls: 0,
+    bigReadBytes: 0,
+    dupWindowBytes: 0,
+    blocks: 0,
+    blockedSwitch: 0,
+    blockedRetry: 0,
+    blockedEnd: 0,
+    rules: {},
+  };
   let data;
   try {
     data = fs.readFileSync(file, "utf8");
   } catch {
-    continue;
+    return entry;
   }
 
-  let sessionId = file;
   const callInfo = new Map(); // call id → { name, args }
   const order = []; // this file's results in order, for block follow-through
   const windows = new Map(); // "path|offset|limit" → reads in this session
@@ -140,61 +133,57 @@ for (const file of files) {
     } catch {
       continue;
     }
-    if (j.type === "session" && j.id) sessionId = String(j.id);
+    if (j.type === "session" && j.id) entry.sessionId = String(j.id);
     const msg = j.message;
     if (!msg) continue;
     const content = msg.content;
     if (!Array.isArray(content)) continue;
 
     for (const it of content) {
-      if (it.type === "toolCall" && it.id) callInfo.set(it.id, { name: it.name, args: it.arguments || {} });
+      if (it.type === "toolCall" && it.id) {
+        callInfo.set(it.id, { name: it.name, args: it.arguments || {} });
+      }
     }
     if (!msg.toolName) continue;
 
-    const key = "r" + msg.toolCallId;
-    if (msg.toolCallId) {
-      if (seenCalls.has(key)) continue; // copy of a counting result
-      seenCalls.add(key);
-    }
-    const text = content.map((p) => p.text || "").join("");
-    const bytes = text.length;
+    const bytes = content.reduce((a, p) => a + (p.text || "").length, 0);
     const call = msg.toolCallId ? callInfo.get(msg.toolCallId) || { args: {} } : { args: {} };
+    entry.results++;
 
-    if (isChild) {
-      m.childBytes += bytes;
-      m.childRuns.add(sessionId);
+    if (entry.isChild) {
+      entry.childBytes += bytes;
       continue;
     }
 
-    m.sessions.add(sessionId);
-    m.days.add(date.toISOString().slice(0, 10));
-    m.parentBytes += bytes;
-    m.tool[msg.toolName] = (m.tool[msg.toolName] || 0) + bytes;
-
+    entry.parentBytes += bytes;
+    entry.tool[msg.toolName] = (entry.tool[msg.toolName] || 0) + bytes;
     if (msg.toolName === "read") {
-      m.readBytes += bytes;
-      m.readCalls++;
-      if (bytes > BIG_READ_BYTES) m.bigReadBytes += bytes;
+      entry.readBytes += bytes;
+      entry.readCalls++;
+      if (bytes > BIG_READ_BYTES) entry.bigReadBytes += bytes;
       const path = call.args.path;
       if (path) {
         const wkey = `${path}|${call.args.offset ?? ""}|${call.args.limit ?? ""}`;
         const seen = windows.get(wkey) || 0;
-        if (seen) m.dupWindowBytes += bytes;
+        if (seen) entry.dupWindowBytes += bytes;
         windows.set(wkey, seen + 1);
       }
     }
-    if (msg.toolName.startsWith("ctx_")) m.ctxBytes += bytes;
+    if (msg.toolName.startsWith("ctx_")) entry.ctxBytes += bytes;
 
+    const text = content.map((p) => p.text || "").join("");
     const isBlocked = BLOCK_RE.test(text);
     if (isBlocked) {
-      m.blocks++;
+      entry.blocks++;
       const rule = ((text.match(/^(R\d:)/) || ["other"])[0] || "other").replace(/:$/, "");
-      m.rules[rule] = (m.rules[rule] || 0) + 1;
+      entry.rules[rule] = (entry.rules[rule] || 0) + 1;
       blocked.add(order.length);
     }
     order.push({
       name: msg.toolName,
-      cmd: String((call.args && call.args.command) || "").trim().replace(/\s+/g, " "),
+      cmd: String((call.args && call.args.command) || "")
+        .trim()
+        .replace(/\s+/g, " "),
     });
   }
 
@@ -203,89 +192,157 @@ for (const file of files) {
     const here = order[i];
     const next = order[i + 1];
     if (!next) {
-      m.blockedEnd++;
+      entry.blockedEnd++;
       continue;
     }
-    if (next.name === here.name && here.name === "bash" && next.cmd === here.cmd) m.blockedRetry++;
-    else m.blockedSwitch++;
+    if (next.name === here.name && here.name === "bash" && next.cmd === here.cmd) entry.blockedRetry++;
+    else entry.blockedSwitch++;
+  }
+  return entry;
+}
+
+/** Week key for a transcript, from the date in its name (UTC day). */
+function weekOf(file) {
+  const stamp = file.match(/(\d{4}-\d{2}-\d{2})T/);
+  if (!stamp) return null;
+  const date = new Date(`${stamp[1]}T00:00:00Z`);
+  if (Number.isNaN(date.getTime())) return null;
+  const wk = isoWeek(date);
+  return { ...wk, date };
+}
+
+// ── cache ────────────────────────────────────────────────────────────────────
+let cache = { version: CACHE_VERSION, files: {} };
+if (!noCache) {
+  try {
+    const raw = JSON.parse(fs.readFileSync(CACHE_FILE, "utf8"));
+    if (raw && raw.version === CACHE_VERSION && raw.files) cache = raw;
+  } catch {
+    /* absent or unreadable cache: every file is parsed below */
   }
 }
 
-const weeks = [...W.keys()].sort();
+let parsed = 0;
+let reused = 0;
+const entries = [];
+const entryFiles = []; // parallel to `entries`: the transcript each entry came from
+for (const file of files) {
+  const wk = weekOf(file);
+  if (!wk) continue;
+  let sig = null;
+  try {
+    const stat = fs.statSync(file);
+    sig = `${stat.size}:${Math.round(stat.mtimeMs)}`;
+  } catch {
+    continue;
+  }
+  const cached = cache.files[file];
+  let entry;
+  if (!noCache && cached && cached.sig === sig) {
+    entry = cached;
+    reused++;
+  } else {
+    entry = parseFile(file);
+    parsed++;
+  }
+  entry.date = wk.date.toISOString().slice(0, 10);
+  entry.weekKey = wk.key;
+  entry.weekLabel = wk.label;
+  entries.push(entry);
+  entryFiles.push(file);
+}
+
+// Write the cache from what this run saw, so a transcript deleted since the
+// last run drops out instead of lingering as a stale entry, while transcripts
+// OUTSIDE this run's window keep their entries — a 30-day run must not evict
+// the history that a later `all` run would then have to parse again.
+const next = { version: CACHE_VERSION, files: {} };
+for (const [path, entry] of Object.entries(cache.files)) {
+  if (fs.existsSync(path)) next.files[path] = entry;
+}
+for (let i = 0; i < entries.length; i++) next.files[entryFiles[i]] = entries[i];
+try {
+  fs.mkdirSync(CACHE_DIR, { recursive: true });
+  const tmp = `${CACHE_FILE}.${process.pid}.tmp`;
+  fs.writeFileSync(tmp, JSON.stringify(next));
+  fs.renameSync(tmp, CACHE_FILE);
+} catch {
+  /* a cache that cannot be written only costs the next run its speed */
+}
+
+// ── aggregate ────────────────────────────────────────────────────────────────
+// A session is deduped by its largest transcript: continuing or resuming a
+// session copies its history into a new file, so the largest copy holds
+// everything the smaller ones do.
+const bySession = new Map();
+for (const e of entries) {
+  const prev = bySession.get(e.sessionId);
+  if (!prev || e.results > prev.results) bySession.set(e.sessionId, e);
+}
+const kept = [...bySession.values()];
+
+const weeks = [...new Set(kept.map((e) => e.weekKey))].sort();
 if (weeks.length === 0) {
   console.log("no sessions in the window");
   process.exit(0);
 }
+const weekLabel = new Map(kept.map((e) => [e.weekKey, e.weekLabel]));
+const byWeek = new Map(weeks.map((w) => [w, []]));
+for (const e of kept) byWeek.get(e.weekKey).push(e);
 
-const sum = (pick) => {
-  let parentBytes = 0;
-  let childBytes = 0;
-  let ctxBytes = 0;
-  let readBytes = 0;
-  let bigReadBytes = 0;
-  let dupWindowBytes = 0;
-  let blocks = 0;
-  let blockedSwitch = 0;
-  let blockedRetry = 0;
-  let blockedEnd = 0;
-  let readCalls = 0;
-  const tool = {};
-  const sessions = new Set();
-  const childRuns = new Set();
-  const days = new Set();
-  const rules = {};
-  for (const wk of pick) {
-    const m = W.get(wk);
-    parentBytes += m.parentBytes;
-    childBytes += m.childBytes;
-    ctxBytes += m.ctxBytes;
-    readBytes += m.readBytes;
-    bigReadBytes += m.bigReadBytes;
-    dupWindowBytes += m.dupWindowBytes;
-    blocks += m.blocks;
-    blockedSwitch += m.blockedSwitch;
-    blockedRetry += m.blockedRetry;
-    blockedEnd += m.blockedEnd;
-    readCalls += m.readCalls;
-    for (const [k, v] of Object.entries(m.tool)) tool[k] = (tool[k] || 0) + v;
-    for (const s of m.sessions) sessions.add(s);
-    for (const s of m.childRuns) childRuns.add(s);
-    for (const d of m.days) days.add(d);
-    for (const [k, v] of Object.entries(m.rules)) rules[k] = (rules[k] || 0) + v;
-  }
-  return {
-    parentBytes,
-    childBytes,
-    ctxBytes,
-    readBytes,
-    bigReadBytes,
-    dupWindowBytes,
-    blocks,
-    blockedSwitch,
-    blockedRetry,
-    blockedEnd,
-    readCalls,
-    tool,
-    sessions,
-    childRuns,
-    days,
-    rules,
+function metrics(list) {
+  const m = {
+    parentBytes: 0,
+    childBytes: 0,
+    ctxBytes: 0,
+    readBytes: 0,
+    readCalls: 0,
+    bigReadBytes: 0,
+    dupWindowBytes: 0,
+    blocks: 0,
+    blockedSwitch: 0,
+    blockedRetry: 0,
+    tool: {},
+    rules: {},
+    sessions: 0,
+    childRuns: 0,
+    days: new Set(),
   };
-};
+  for (const e of list) {
+    if (e.isChild) m.childRuns++;
+    else {
+      m.sessions++;
+      m.days.add(e.date);
+    }
+    m.parentBytes += e.parentBytes;
+    m.childBytes += e.childBytes;
+    m.ctxBytes += e.ctxBytes;
+    m.readBytes += e.readBytes;
+    m.readCalls += e.readCalls;
+    m.bigReadBytes += e.bigReadBytes;
+    m.dupWindowBytes += e.dupWindowBytes;
+    m.blocks += e.blocks;
+    m.blockedSwitch += e.blockedSwitch;
+    m.blockedRetry += e.blockedRetry;
+    for (const [k, v] of Object.entries(e.tool)) m.tool[k] = (m.tool[k] || 0) + v;
+    for (const [k, v] of Object.entries(e.rules)) m.rules[k] = (m.rules[k] || 0) + v;
+  }
+  return m;
+}
 
-const all = sum(weeks);
-const spanDays = Math.max(1, Math.round((newest - oldest) / 86400000) + 1);
-const perSession = all.parentBytes / Math.max(1, all.sessions.size);
-const perDay = all.parentBytes / Math.max(1, all.days.size);
+const all = metrics(kept);
+const dates = kept.map((e) => e.date).sort();
+const span = Math.max(1, Math.round((new Date(dates[dates.length - 1]) - new Date(dates[0])) / 86400000) + 1);
 
-console.log(`== efficiency, ${oldest.toISOString().slice(0, 10)} .. ${newest.toISOString().slice(0, 10)} (${spanDays}d, ${weeks.length} weeks) ==`);
+console.log(`== efficiency, ${dates[0]} .. ${dates[dates.length - 1]} (${span}d, ${weeks.length} weeks) ==`);
 console.log(
-  `parent   ${MB(all.parentBytes)}MB over ${all.sessions.size} sessions on ${all.days.size} active days` +
-    ` = ${(perSession / 1048576).toFixed(2)}MB/session, ${(perDay / 1048576).toFixed(2)}MB/active-day`,
+  `parent   ${MB(all.parentBytes)}MB over ${all.sessions} sessions on ${all.days.size} active days` +
+    ` = ${(all.parentBytes / Math.max(1, all.sessions) / 1048576).toFixed(2)}MB/session,` +
+    ` ${(all.parentBytes / Math.max(1, all.days.size) / 1048576).toFixed(2)}MB/active-day`,
 );
 console.log(
-  `children ${MB(all.childBytes)}MB over ${all.childRuns.size} runs` +
-    (all.childRuns.size ? ` = ${(all.childBytes / all.childRuns.size / 1048576).toFixed(2)}MB/run` : "") +
+  `children ${MB(all.childBytes)}MB over ${all.childRuns} runs` +
+    (all.childRuns ? ` = ${(all.childBytes / all.childRuns / 1048576).toFixed(2)}MB/run` : "") +
     ` (${pct(all.childBytes, all.parentBytes + all.childBytes)}% of all tool output)`,
 );
 console.log(
@@ -307,9 +364,9 @@ console.log(
 // Older half against newer half: the one-line answer to "better or worse".
 if (weeks.length >= 4) {
   const half = Math.floor(weeks.length / 2);
-  const older = sum(weeks.slice(0, half));
-  const newer = sum(weeks.slice(half));
-  const rate = (s) => (s.sessions.size ? s.parentBytes / s.sessions.size / 1048576 : 0);
+  const older = metrics(weeks.slice(0, half).flatMap((w) => byWeek.get(w)));
+  const newer = metrics(weeks.slice(half).flatMap((w) => byWeek.get(w)));
+  const rate = (m) => (m.sessions ? m.parentBytes / m.sessions / 1048576 : 0);
   const trend = (a, b, digits, unit) => `${a.toFixed(digits)}${unit} -> ${b.toFixed(digits)}${unit}`;
   console.log(
     `trend    MB/session ${trend(rate(older), rate(newer), 2, "")}` +
@@ -322,11 +379,10 @@ console.log(
   "\nweek (Mon start) | sessions | parentMB | MB/session | sandbox% | read% | bash% | dupMB | blocks | other-call%",
 );
 for (const wk of weeks) {
-  const m = W.get(wk);
-  const sess = m.sessions.size;
+  const m = metrics(byWeek.get(wk));
   console.log(
-    `${weekLabel.get(wk)} | ${String(sess).padStart(8)} | ${MB(m.parentBytes).padStart(8)} | ` +
-      `${(sess ? m.parentBytes / sess / 1048576 : 0).toFixed(2).padStart(10)} | ` +
+    `${weekLabel.get(wk)} | ${String(m.sessions).padStart(8)} | ${MB(m.parentBytes).padStart(8)} | ` +
+      `${(m.sessions ? m.parentBytes / m.sessions / 1048576 : 0).toFixed(2).padStart(10)} | ` +
       `${String(pct(m.ctxBytes, m.parentBytes)).padStart(8)} | ${String(pct(m.readBytes, m.parentBytes)).padStart(5)} | ` +
       `${String(pct(m.tool.bash || 0, m.parentBytes)).padStart(5)} | ${MB(m.dupWindowBytes).padStart(5)} | ` +
       `${String(m.blocks).padStart(6)} | ${String(m.blocks ? pct(m.blockedSwitch, m.blocks) : 0).padStart(12)}`,
@@ -336,14 +392,19 @@ for (const wk of weeks) {
 const top = Object.entries(all.tool)
   .sort((a, b) => b[1] - a[1])
   .slice(0, 5);
-console.log("\nparent bytes by tool: " + top.map(([n, v]) => `${n} ${pct(v, all.parentBytes)}%`).join(", "));
+console.log(
+  "\nparent bytes by tool: " + top.map(([n, v]) => `${n} ${pct(v, all.parentBytes)}%`).join(", "),
+);
+if (parsed || reused) {
+  console.log(`cache: ${reused} transcripts reused, ${parsed} parsed (${CACHE_FILE})`);
+}
 
 // ONE reader for every extension's diagnostics (`{ts, source, kind, detail}` in
 // the shared hook log), restricted to the window the session data covers so a
 // 30-day report does not quote the log's whole history. Counts only: a
 // per-extension list is a debugging aid, not an efficiency signal.
-const HOOK_LOG = process.env.HOME + "/.local/share/pi-hooks/log.jsonl";
-const fromTs = oldest.toISOString();
+const HOOK_LOG = `${process.env.HOME}/.local/share/pi-hooks/log.jsonl`;
+const fromTs = `${dates[0]}T00:00:00`;
 const events = {};
 try {
   for (const line of fs.readFileSync(HOOK_LOG, "utf8").split("\n")) {
@@ -364,4 +425,4 @@ try {
 const evTop = Object.entries(events)
   .sort((a, b) => b[1] - a[1])
   .slice(0, 6);
-if (evTop.length) console.log("extension events: " + evTop.map(([k, v]) => `${k} ${v}`).join(", "));
+if (evTop.length) console.log(`extension events: ${evTop.map(([k, v]) => `${k} ${v}`).join(", ")}`);

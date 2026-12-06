@@ -21,6 +21,15 @@ Output is ~30 lines of tables — safe to run via bash directly. Buckets are ISO
 weeks (Monday start) with real dates, so two runs are comparable and the trend
 line is not confounded by rolling windows.
 
+Each transcript's parsed metrics are cached in
+`~/.cache/pi-tool-burn/parse-<version>.json` against the file's size and
+modification time, so a repeat run re-parses only the transcripts that changed
+(`all` is ~4 s cold and ~0.25 s warm). The last line of the report says how many
+transcripts were reused. `--no-cache` re-parses everything and rewrites the
+cache. A session is deduped by keeping its LARGEST transcript, because a
+resumed or continued session appends to a copy that already holds the earlier
+history.
+
 ## Interpretation
 
 - **MB/session** is the headline, not the total. It says what one conversation
