@@ -22,20 +22,28 @@ weeks (Monday start) with real dates, so two runs are comparable and the trend
 line is not confounded by rolling windows.
 
 Each transcript's parsed metrics are cached in
-`~/.cache/pi-tool-burn/parse-<version>.json` against the file's size and
-modification time, so a repeat run re-parses only the transcripts that changed
-(`all` is ~4 s cold and ~0.25 s warm). The last line of the report says how many
-transcripts were reused. `--no-cache` re-parses everything and rewrites the
-cache. A session is deduped by keeping its LARGEST transcript, because a
-resumed or continued session appends to a copy that already holds the earlier
-history.
+`~/.cache/pi-tool-burn/parse-<version>.json` against that file's size and
+modification time, so a repeat run re-parses only transcripts written since the
+last run. The metadata is compared rather than hashed: hashing those few
+numbers proves no more than comparing them, and a real content check would have
+to read the file, which is the cost the cache exists to avoid. The same file
+carries a byte cursor into `~/.local/share/pi-hooks/log.jsonl` plus per-day
+event counts, so the extension lines cost only the bytes appended since the
+previous run; a full scan happens once, or again when the recorded offset no
+longer fits the file. `all` is ~4 s cold and ~80 ms warm. The last line reports
+how many transcripts were reused. `--no-cache` re-parses everything and leaves
+the cache untouched, so it cannot evict history. A session is deduped by keeping
+its LARGEST transcript, because a resumed or continued session appends to a copy
+that already holds the earlier history.
 
 ## Interpretation
 
 - **MB/session** is the headline, not the total. It says what one conversation
   costs in tool output; a big total is usually more sessions, not worse habits.
 - **MB/active-day** is the second scale, for judging how much work a day of use
-  pulls in.
+  pulls in. **KB/turn** is the third and the least gameable: it divides by
+  assistant turns, so a burst of short sessions cannot read as a win the way a
+  per-session average can.
 - **sandbox %** is the share of parent bytes that came from `ctx_*` answers
   rather than raw output; it should rise as heavier work moves into the sandbox.
   A flat **MB/session** with a rising sandbox share means the sandbox absorbed

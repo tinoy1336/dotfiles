@@ -35,7 +35,7 @@
 const { execSync } = require("node:child_process");
 const fs = require("node:fs");
 
-const CACHE_VERSION = 1;
+const CACHE_VERSION = 6;
 const CACHE_DIR = `${process.env.HOME || process.env.USERPROFILE}/.cache/pi-tool-burn`;
 const CACHE_FILE = `${CACHE_DIR}/parse-${CACHE_VERSION}.json`;
 
@@ -96,6 +96,7 @@ function parseFile(file) {
   const entry = {
     sig: `${stat.size}:${Math.round(stat.mtimeMs)}`,
     results: 0,
+    turns: 0,
     sessionId: file,
     date: null,
     isChild: /\/run-\d+\//.test(file),
@@ -144,6 +145,7 @@ function parseFile(file) {
         callInfo.set(it.id, { name: it.name, args: it.arguments || {} });
       }
     }
+    if (msg.role === "assistant") entry.turns++;
     if (!msg.toolName) continue;
 
     const bytes = content.reduce((a, p) => a + (p.text || "").length, 0);
@@ -256,18 +258,15 @@ for (const file of files) {
 // last run drops out instead of lingering as a stale entry, while transcripts
 // OUTSIDE this run's window keep their entries — a 30-day run must not evict
 // the history that a later `all` run would then have to parse again.
+// `--no-cache` writes nothing: it started from an empty cache, so a write would
+// replace the stored one with this window alone and drop the rest of the
+// history, which is eviction dressed up as a rebuild.
 const next = { version: CACHE_VERSION, files: {} };
-for (const [path, entry] of Object.entries(cache.files)) {
-  if (fs.existsSync(path)) next.files[path] = entry;
-}
-for (let i = 0; i < entries.length; i++) next.files[entryFiles[i]] = entries[i];
-try {
-  fs.mkdirSync(CACHE_DIR, { recursive: true });
-  const tmp = `${CACHE_FILE}.${process.pid}.tmp`;
-  fs.writeFileSync(tmp, JSON.stringify(next));
-  fs.renameSync(tmp, CACHE_FILE);
-} catch {
-  /* a cache that cannot be written only costs the next run its speed */
+if (!noCache) {
+  for (const [path, entry] of Object.entries(cache.files)) {
+    if (fs.existsSync(path)) next.files[path] = entry;
+  }
+  for (let i = 0; i < entries.length; i++) next.files[entryFiles[i]] = entries[i];
 }
 
 // ── aggregate ────────────────────────────────────────────────────────────────
@@ -305,6 +304,7 @@ function metrics(list) {
     tool: {},
     rules: {},
     sessions: 0,
+    turns: 0,
     childRuns: 0,
     days: new Set(),
   };
@@ -321,6 +321,7 @@ function metrics(list) {
     m.readCalls += e.readCalls;
     m.bigReadBytes += e.bigReadBytes;
     m.dupWindowBytes += e.dupWindowBytes;
+    m.turns += e.turns || 0;
     m.blocks += e.blocks;
     m.blockedSwitch += e.blockedSwitch;
     m.blockedRetry += e.blockedRetry;
@@ -338,7 +339,8 @@ console.log(`== efficiency, ${dates[0]} .. ${dates[dates.length - 1]} (${span}d,
 console.log(
   `parent   ${MB(all.parentBytes)}MB over ${all.sessions} sessions on ${all.days.size} active days` +
     ` = ${(all.parentBytes / Math.max(1, all.sessions) / 1048576).toFixed(2)}MB/session,` +
-    ` ${(all.parentBytes / Math.max(1, all.days.size) / 1048576).toFixed(2)}MB/active-day`,
+    ` ${(all.parentBytes / Math.max(1, all.days.size) / 1048576).toFixed(2)}MB/active-day` +
+    (all.turns ? `, ${(all.parentBytes / all.turns / 1024).toFixed(1)}KB/turn` : ""),
 );
 console.log(
   `children ${MB(all.childBytes)}MB over ${all.childRuns} runs` +
@@ -400,24 +402,75 @@ if (parsed || reused) {
 }
 
 // ONE reader for every extension's diagnostics (`{ts, source, kind, detail}` in
-// the shared hook log), restricted to the window the session data covers so a
-// 30-day report does not quote the log's whole history. Counts only: a
-// per-extension list is a debugging aid, not an efficiency signal.
+// the shared hook log), restricted to the window the session data covers.
+// Counts only: a per-extension list is a debugging aid, not an efficiency
+// signal. Two things keep it off the critical path. The log is APPEND-ONLY, so
+// the cache remembers the byte offset just past the last complete line and the
+// next run reads only what was appended since; a full scan happens once (or
+// when the log was truncated or rotated and the recorded offset no longer fits).
+// And the scan is ONE global regex rather than a line array plus a JSON.parse
+// per line — the log runs to tens of megabytes and 200k small objects were the
+// most expensive thing this report did. Counts are kept PER DAY, because the
+// window is chosen at report time and an incremental reader cannot re-derive
+// older days it never saw.
 const HOOK_LOG = `${process.env.HOME}/.local/share/pi-hooks/log.jsonl`;
-const fromTs = `${dates[0]}T00:00:00`;
+const fromDay = dates[0];
+const toDay = dates[dates.length - 1];
+// ts, proc, sid, source, kind, detail are emitted in that order on every line,
+// and `[^\n]*?` keeps a match inside one line.
+const HOOK_LINE = /"ts":"(\d{4}-\d{2}-\d{2})T[^\n]*?"source":"([^"]+)","kind":"([^"]+)"/g;
+const EVENT_DAYS_KEPT = 400;
+let eventState =
+  cache.events && typeof cache.events.offset === "number" && cache.events.days
+    ? cache.events
+    : { offset: 0, days: {} };
+
+/** Add every event in `text` to its own day's counters. */
+function countEvents(text) {
+  HOOK_LINE.lastIndex = 0;
+  let m;
+  while ((m = HOOK_LINE.exec(text)) !== null) {
+    const day = m[1];
+    const bucket = (eventState.days[day] ||= {});
+    const key = `${m[2]}/${m[3]}`;
+    bucket[key] = (bucket[key] || 0) + 1;
+  }
+}
+
 const events = {};
 try {
-  for (const line of fs.readFileSync(HOOK_LOG, "utf8").split("\n")) {
-    if (!line) continue;
-    let j;
-    try {
-      j = JSON.parse(line);
-    } catch {
-      continue;
+  const size = fs.statSync(HOOK_LOG).size;
+  const resume = !noCache && eventState.offset > 0 && size >= eventState.offset;
+  if (resume) {
+    const len = size - eventState.offset;
+    if (len > 0) {
+      const fd = fs.openSync(HOOK_LOG, "r");
+      const buf = Buffer.allocUnsafe(len);
+      try {
+        fs.readSync(fd, buf, 0, len, eventState.offset);
+      } finally {
+        fs.closeSync(fd);
+      }
+      const tail = buf.toString("utf8");
+      // A line still being written stays for the next run: only complete lines
+      // are counted, and the offset stops at the last newline.
+      const end = tail.lastIndexOf("\n");
+      if (end >= 0) {
+        countEvents(tail.slice(0, end + 1));
+        eventState.offset += Buffer.byteLength(tail.slice(0, end + 1), "utf8");
+      }
     }
-    if (!j.source) continue;
-    if (j.ts && j.ts < fromTs) continue;
-    events[`${j.source}/${j.kind}`] = (events[`${j.source}/${j.kind}`] || 0) + 1;
+  } else {
+    const text = fs.readFileSync(HOOK_LOG, "utf8");
+    eventState = { offset: 0, days: {} };
+    countEvents(text);
+    eventState.offset = Buffer.byteLength(text.slice(0, text.lastIndexOf("\n") + 1), "utf8");
+  }
+  const cut = new Date(Date.now() - EVENT_DAYS_KEPT * 86400000).toISOString().slice(0, 10);
+  for (const day of Object.keys(eventState.days)) if (day < cut) delete eventState.days[day];
+  for (const [day, counts] of Object.entries(eventState.days)) {
+    if (day < fromDay || day > toDay) continue;
+    for (const [key, n] of Object.entries(counts)) events[key] = (events[key] || 0) + n;
   }
 } catch {
   /* no hook log: nothing to report */
@@ -426,3 +479,18 @@ const evTop = Object.entries(events)
   .sort((a, b) => b[1] - a[1])
   .slice(0, 6);
 if (evTop.length) console.log(`extension events: ${evTop.map(([k, v]) => `${k} ${v}`).join(", ")}`);
+
+// The cache is written LAST: the hook-log cursor it carries is only settled
+// after that incremental scan, and a stored offset that ran ahead of the
+// counters would skip events on the next run.
+if (!noCache) {
+  next.events = eventState;
+  try {
+    fs.mkdirSync(CACHE_DIR, { recursive: true });
+    const tmp = `${CACHE_FILE}.${process.pid}.tmp`;
+    fs.writeFileSync(tmp, JSON.stringify(next));
+    fs.renameSync(tmp, CACHE_FILE);
+  } catch {
+    /* a cache that cannot be written only costs the next run its speed */
+  }
+}
