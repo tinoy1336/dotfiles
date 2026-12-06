@@ -1,0 +1,12 @@
+# Rework NVIDIA runtime D3 when the GPU binds to its driver.
+#
+# On Linux 7.3 the driver's probe thread cannot open the PCI config file through
+# its own filesystem root, so runtime D3 initialises disabled and the card never
+# suspends. The fix is a second probe, which /usr/local/sbin/nvidia-rtd3-fix
+# performs by re-binding the device; it checks the power state first and does
+# nothing once a driver release carries the fix.
+#
+# The bind event is used rather than a modprobe "install" command because kmod 34
+# suppresses install commands for modules that declare a soft dependency, and the
+# nvidia module declares one.
+ACTION=="bind", SUBSYSTEM=="pci", KERNEL=="0000:c4:00.0", TAG+="systemd", ENV{SYSTEMD_WANTS}+="nvidia-rtd3-fix.service"

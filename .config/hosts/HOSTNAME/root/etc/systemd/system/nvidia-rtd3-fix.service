@@ -1,0 +1,6 @@
+[Unit]
+Description=Restore NVIDIA runtime D3 after the GPU binds
+
+[Service]
+Type=oneshot
+ExecStart=/usr/local/sbin/nvidia-rtd3-fix

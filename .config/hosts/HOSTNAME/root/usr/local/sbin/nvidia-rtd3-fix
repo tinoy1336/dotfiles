@@ -1,0 +1,55 @@
+#!/bin/sh
+# Restore NVIDIA runtime D3 after the module loads.
+#
+# On Linux 7.3 the driver's probe thread cannot open the PCI config file through
+# its own filesystem root, so nv_get_pci_sysfs_config() fails silently and
+# runtime D3 initialises disabled: the card then never suspends and draws roughly
+# 7 W while idle. A second probe reads the config successfully, so re-binding the
+# PCI function turns runtime D3 back on.
+#
+# Runs from nvidia-rtd3-fix.service, which the device's bind event starts through
+# /etc/udev/rules.d/99-nvidia-rtd3.rules. When a driver release carries the fix,
+# the first check below finds runtime D3 already enabled and the device is left
+# alone.
+
+bdf=0000:c4:00.0
+driver=/sys/bus/pci/drivers/nvidia
+power=/proc/driver/nvidia/gpus/$bdf/power
+
+# A second run while this one is rebinding would find the device gone; skip it.
+exec 9>/run/nvidia-rtd3-fix.lock
+flock -n 9 || exit 0
+
+# Nothing to do when the device is not bound to this driver, or when the driver
+# does not expose its power state for it.
+[ -e "$driver/$bdf" ] || exit 0
+[ -r "$power" ] || exit 0
+
+if grep -q 'Runtime D3 status:[[:space:]]*Enabled' "$power"; then
+	logger -t nvidia-rtd3-fix "runtime D3 already enabled, rebind not needed"
+	exit 0
+fi
+
+# The module load must never fail because of this script: every path below
+# returns zero, and a device left unbound is retried once before giving up.
+logger -t nvidia-rtd3-fix "runtime D3 disabled after load, rebinding $bdf"
+if ! echo "$bdf" > "$driver/unbind" 2>/dev/null; then
+	logger -t nvidia-rtd3-fix "unbind failed, device left as it was"
+	exit 0
+fi
+
+sleep 1
+if ! echo "$bdf" > "$driver/bind" 2>/dev/null; then
+	sleep 2
+	if ! echo "$bdf" > "$driver/bind" 2>/dev/null; then
+		logger -t nvidia-rtd3-fix "bind failed, device left unbound"
+		exit 0
+	fi
+fi
+
+if grep -q 'Runtime D3 status:[[:space:]]*Enabled' "$power"; then
+	logger -t nvidia-rtd3-fix "rebind restored runtime D3"
+else
+	logger -t nvidia-rtd3-fix "rebind did not restore runtime D3, driver still needs the fix"
+fi
+exit 0
