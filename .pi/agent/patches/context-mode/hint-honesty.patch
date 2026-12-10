@@ -1,0 +1,103 @@
+--- a/pi/index.js
++++ b/pi/index.js
+@@ -12358,6 +12358,7 @@
+   if (row5 === void 0) throw new Error("pi: unknown hook event " + String(p.type));
+   const ev = { event: row5.event, agent: "pi", sessionId: String(p.sessionId ?? ""), cwd: String(p.cwd ?? "") };
+   if (row5.source !== void 0) ev.source = row5.source;
++  if (Array.isArray(p.agentTools)) ev.agentTools = p.agentTools.filter((t) => typeof t === "string");
+   if (row5.event === "UserPromptSubmit" && typeof p.message === "string") ev.prompt = p.message;
+   if (row5.event === "PreToolUse" || row5.event === "PostToolUse") {
+     const name = String(p.toolName ?? "");
+@@ -15002,10 +15003,10 @@
+   for (const s of row5.nativeTools.shell) if (have.has(s)) return "B";
+   return "C";
+ }
+-function toolSetForAgentType(ev, src) {
+-  if (!isSubagentCall(ev)) return null;
++function sessionToolSet(ev, src) {
+   const row5 = getAdapter(ev.agent);
+   if (src.manifestTools !== void 0) return unique(src.manifestTools.map((n) => norm(row5, n)));
++  if (!isSubagentCall(ev)) return null;
+   const type = ev.agentType ?? "";
+   const def = findDef(type, src) ?? builtIn(ev.agent, type);
+   if (def === null) return null;
+@@ -21121,7 +21122,7 @@
+   const decision0 = decide(ev, row5, userDeny, project, rules === null ? [] : rules.ask);
+   let decision = decision0;
+   if (decision0.kind === "deny" && isSubagentCall(ev) && !isUserPolicyDeny(decision0.reason, row5)) {
+-    const set3 = toolSetForAgentType(ev, toolSetSources(ev, project, env));
++    const set3 = sessionToolSet(ev, toolSetSources(ev, project, env));
+     const subCase = pickSubagentCase(ev, set3);
+     const tool = ev.tool;
+     const runs = set3 !== null || (ev.agentType ?? "") !== "" && hasReplace(row5);
+@@ -21252,23 +21253,26 @@
+   if (result.keep === true) return ALLOW2;
+   if (!hasReplace(row5)) return ALLOW2;
+   let label2;
+-  let caller = { ctx: true, shell: true, read: false };
++  const set3 = sessionToolSet(ev, toolSetSources(ev, project, env));
++  const has3 = (names) => set3 !== null && names.some((n) => set3.includes(n));
++  const hasCtx = set3 !== null && TOOL_ORDER.some((t) => set3.includes(row5.toolNamePrefix + t));
++  let caller = { ctx: set3 === null || hasCtx, shell: set3 === null || has3(row5.nativeTools.shell), read: false };
+   let canRead = true;
+   if (isSubagentCall(ev)) {
+-    const set3 = toolSetForAgentType(ev, toolSetSources(ev, project, env));
+     const subCase = pickSubagentCase(ev, set3);
+-    const has3 = (names) => set3 !== null && names.some((n) => set3.includes(n));
+     canRead = has3(row5.nativeTools.read ?? []);
+     caller = {
+       ctx: subCase === "A",
+       shell: has3(row5.nativeTools.shell),
+       read: RANGE_READ_TOOLS.includes(tool.canonicalName) && has3(row5.nativeTools.read ?? [])
+     };
+-    if (set3 !== null && !caller.ctx && !caller.shell && !caller.read) return ALLOW2;
+     label2 = SUBAGENT_SOURCE_PREFIX + tool.canonicalName + ":" + (tool.callId ?? String(ev.turn ?? 0));
+   } else {
+     label2 = mainLabel(tool, ev);
+   }
++  // A hint is offered only when the session can act on it: the ctx line when a ctx tool
++  // is active, the wrapper twin when the host has one, and otherwise no replacement at all.
++  if (!caller.ctx && !(caller.shell && ev.agent === RUN_WRAPPER_AGENT) && !(RANGE_READ_TOOLS.includes(tool.canonicalName) && caller.read)) return ALLOW2;
+   const intent = [
+     tool.input.description,
+     tool.input.command,
+@@ -64467,6 +64471,7 @@
+   let turn = 0;
+   let compactPending = false;
+   let payload = "";
++  let activeTools;
+   const journal = ownJournal();
+   let toolsRegistered = false;
+   let openPrompt;
+@@ -64532,6 +64537,10 @@
+   }
+   pi.on("before_agent_start", async (event, ctx) => {
+     identify(ctx);
++    // The session's running tool list, which decides whether a trimmed result can name a
++    // retrieval tool this session actually has.
++    const selected = field(field(event, "systemPromptOptions"), "selectedTools");
++    if (Array.isArray(selected)) activeTools = selected.filter((n) => typeof n === "string");
+     const prompt = typeof event.prompt === "string" ? event.prompt : void 0;
+     const rerun = prompt !== void 0 && prompt === openPrompt;
+     openPrompt = prompt;
+@@ -64575,7 +64584,8 @@
+       input: event.input,
+       content: textOf2(event.content),
+       isError: event.isError === true,
+-      keep: excludedTools(pi, host).includes(str3(event.toolName))
++      keep: excludedTools(pi, host).includes(str3(event.toolName)),
++      agentTools: activeTools
+     }, turn);
+     if (out.stdout === "") return void 0;
+     const patch = { content: [{ type: "text", text: out.stdout }] };
+--- a/README.md
++++ b/README.md
+@@ -516,7 +516,7 @@
+         memory AGENTS.md #0: # Agent rules
+         … +10 lines (ctrl+o to expand)
+    ```
+-8. **Run, then replace.** On hosts that run the tool first, the `PostToolUse` hook checks the result. Output over `REPLACE_TRIGGER_BYTES` (4,096 B) goes into the index whole, and the agent gets the best-matching chunks and one `ctx_search` line for the rest ([dispatch.ts](https://github.com/mksglu/context-mode/blob/v2.2.12/src/core/hooks/dispatch.ts)).
++8. **Run, then replace.** On hosts that run the tool first, the `PostToolUse` hook checks the result. Output over `REPLACE_TRIGGER_BYTES` (4,096 B) goes into the index whole, and the agent gets the best-matching chunks and one `ctx_search` line for the rest ([dispatch.ts](https://github.com/mksglu/context-mode/blob/v2.2.12/src/core/hooks/dispatch.ts)). The line is offered only when the session has a way to act on it: with `ctx_search` available it names that call, a host that can read the stored handle another way gets that route named instead, and a session with neither gets the whole result, because a hint naming a tool the session does not have loses the content it points at.
+ 9. **Journal and compaction.** The hooks log each prompt, edit, command, tool error and decision in a journal. After a compaction the agent gets a state block of at most `STATE_BUDGET` (2,048 B), and each long line becomes a `ctx_resume(seq)` pointer to the full row; one `ctx_resume` reply is at most `RESUME_CAP` (2,048 B). On the next prompt, a prompt-match block brings back the journal rows that match it by BM25 ([ADR-0009](https://github.com/mksglu/context-mode/blob/v2.2.12/docs/architecture/adr/0009-compaction-and-memory.md)).
+ 
+    `ctx_resume` with empty parameters returns the state block, in the same run: 209 B.

@@ -1,7 +1,7 @@
 # Local package patches
 
-Two npm-managed packages under `~/.pi/agent/npm/node_modules` carry local patches:
-`@juicesharp/rpiv-todo` and `pi-subagents`. npm owns those directories and rewrites them on
+Three npm-managed packages under `~/.pi/agent/npm/node_modules` carry local patches:
+`@juicesharp/rpiv-todo`, `pi-subagents` and `context-mode`. npm owns those directories and rewrites them on
 every install or update, which deletes the patches; this directory is the source of truth and
 `apply-patches.sh` restores the patched state afterwards. The applier does not take ownership
 of the packages: it re-applies a patch, under a clean dry run, and leaves a rollback copy
@@ -22,6 +22,7 @@ rewrite of one fires nothing.
 | `pi-subagents/worker-board-name.patch` | `pi-subagents` | `agents/worker.md` | the worker agent's own definition tells it to name every shared-board todo entry it writes (`<name>: <imperative subject>`) |
 | `pi-subagents/resume-label-forward.patch` | `pi-subagents` | `src/extension/rpc.js`, `src/runs/foreground/subagent-executor.js` | a warm-reused (resumed) run keeps its crew name: the resume RPC normaliser forwards the caller's `label` and the revive call puts it on the revived step, so the async-agents row reads `carol` after `fleet assign` instead of the bare agent type |
 | `pi-subagents/pause-aware-control.patch` | `pi-subagents` | `src/runs/shared/subagent-control.js`, `src/runs/foreground/execution.js`, `src/runs/background/subagent-runner.js` | a machine-wide pause no longer reads as a hang: while the pause library reports an active pause the control watchdog counts its inactivity signals instead of notifying per run, and reports ONE aggregated line per affected run once the pause is over |
+| `context-mode/hint-honesty.patch` | `context-mode` | `pi/index.js`, `README.md` | a trimmed tool result is offered only to a session that can act on the hint: the pi entry reads the session's active tool list and carries it to the `tool_result` hook, so a session with no ctx tool active receives the whole result instead of a cut fragment pointing at `ctx_search`. The `README.md` half states the same invariant in the package's own "Run, then replace" step, and travels in the patch because npm owns that file too |
 
 Each patch directory has its own README (what the patch changes, probes, offline rig) and
 `pre-patch/` with byte-identical copies of its targets as packaged, keyed by package version.
@@ -88,7 +89,7 @@ A patch that cannot apply against a settled tree is never forced:
 |---|---|
 | `apply-patches.sh` | the applier |
 | `managed-patches.conf` | which patches to keep applied, and their marker specs |
-| `selftest.sh` | self-test: a moved target must fail safely, and every entry the manifest registers for the mirrored packages (`@juicesharp/rpiv-todo`, `pi-subagents`) must patch a pristine mirror to the installed bytes (the mirror's manifest is built from `managed-patches.conf`, the mirror is seeded from the installed version's pre-patch copies, a missing seed stops the test and names the version, and a guard fails when a registered entry is not mirrored); and every package directory the manifest names must appear in the watch list the user manager reports for `pi-patch-apply.path` (`systemctl --user show pi-patch-apply.path -p Paths`), so a package registered without a watch entry fails here and names the package instead of being rewritten unpatched |
+| `selftest.sh` | self-test: a moved target must fail safely, and every entry the manifest registers for the mirrored packages (`@juicesharp/rpiv-todo`, `pi-subagents`, `context-mode`) must patch a pristine mirror to the installed bytes (the mirror's manifest is built from `managed-patches.conf`, the mirror is seeded from the installed version's pre-patch copies, a missing seed stops the test and names the version, and a guard fails when a registered entry is not mirrored); and every package directory the manifest names must appear in the watch list the user manager reports for `pi-patch-apply.path` (`systemctl --user show pi-patch-apply.path -p Paths`), so a package registered without a watch entry fails here and names the package instead of being rewritten unpatched |
 | `verify-deepseek-cost.mjs` | installed-bytes check for `@tinoy/pi-deepseek-cost`, kept after its patch retired: loads the installed module in place through jiti (node's type stripping refuses a real path under `node_modules`) and asserts the label shapes and the dropped-zero boundaries against fixed instants. Exit 0 = every case matched |
 | `apply.log` | append-only record of every run, with dry-run output on failure (trimmed to the last 1000 lines past 2000) |
 | `FAILED` | present only while the last run had a failure |
@@ -122,7 +123,8 @@ Two systemd user units, in `~/.config/systemd/user/`:
 
 - `pi-patch-apply.path` — watches `~/.pi/agent/npm/node_modules`, each scope directory
   whose packages carry a patch, and every one of those package directories
-  (`PathModified`): `@juicesharp`, `@juicesharp/rpiv-todo` and `pi-subagents`. npm rewriting
+  (`PathModified`): `@juicesharp`, `@juicesharp/rpiv-todo`, `pi-subagents` and
+  `context-mode`. npm rewriting
   a package changes those
   directory mtimes, which fires the service. The list has to name every package directory
   in `managed-patches.conf`: a patched package whose directory is not watched is rewritten
