@@ -43,7 +43,7 @@ pull() {
     mkdir -p "$dest"
     wait_for_network
     log "Pulling $remote -> $dest ..."
-    proton-drive filesystem download -c merge -f replace "$remote" "$dest" || die "download failed"
+    proton-drive filesystem download -d merge -f remove "$remote" "$dest" || die "download failed"
     if [ -d "$dest/Wallpapers" ]; then
         find "$dest/Wallpapers" -mindepth 1 -maxdepth 1 -exec mv -t "$dest" {} +
         rmdir "$dest/Wallpapers" 2>/dev/null || true
@@ -58,7 +58,7 @@ push() {
     [ ${#files[@]} -eq 0 ] && die "nothing in $dest to push"
     wait_for_network
     log "Pushing $dest -> $remote ..."
-    proton-drive filesystem upload -c merge -f replace "${files[@]}" "$remote" || die "upload failed"
+    proton-drive filesystem upload -d merge -f replace "${files[@]}" "$remote" || die "upload failed"
     log "Push complete."
 }
 
