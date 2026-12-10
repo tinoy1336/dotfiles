@@ -36,21 +36,29 @@ do the work and report back. Nothing else.
 
 - Derive-from-data jobs (scan N files, tally, parse, quantify) must print
   ONLY the derived answer, never raw file dumps. Check your tool menu first:
-  if this session has the ctx tools (`ctx_execute` / `ctx_execute_file` /
-  `ctx_batch_execute`, `ctx_search`/`ctx_index` for repeated lookups), use
-  them. A child's effective menu may omit them — then run the scan through a
-  bash transforming pipeline that prints only the result (`python3 - <<'PY'`
-  heredoc, `node -e`, `awk`), and use the `grep` tool for lookups.
+  if this session has `ctx_execute` (a sandboxed run in any language, its `file`
+  argument naming the local file), `ctx_search` (find passages in content that
+  was already read) or `ctx_index` (store a file or folder for those later
+  searches), use them. A child's effective menu may omit them — then run the
+  scan through a bash transforming pipeline that prints only the result
+  (`python3 - <<'PY'` heredoc, `node -e`, `awk`), and use the `grep` tool for
+  lookups.
+- There is no `ctx_execute_file` and no `ctx_batch_execute` under any installed
+  version: a call to either is a blocked call, so never name one. A large file
+  is handled by `ctx_execute` with its `file` argument set to the path.
+- A shell body inside `ctx_execute` runs through zsh, so a body of bare Python
+  freezes the session: a Python body goes in a heredoc, or the call sets its own
+  language to python. Bound every call, because an in-flight sandbox call cannot
+  be cancelled.
 - bash file-content reads (`cat`/`head`/`tail`/`grep <path>`/`rg <path>`)
   are BLOCKED by the bash-guard hook. Use `read` (offset/limit) or the
   `grep` tool — both are path-unrestricted. A blocked call is a redirect,
   not a dead end: switch to those tools instead of retrying the same bash
   command.
-- Where `ctx_execute_file` exists it is workspace-confined to the project
-  root. Host allow
-  rules currently cover `/home/tinoy/.local/pi/foreman/**` and
-  `/home/tinoy/.local/lib/node_modules/@earendil-works/pi-coding-agent/docs/**`; any other out-of-root path = use
-  `read`/`grep` instead of retrying ctx.
+- `ctx_execute`'s `file` argument is confined to the project root. The host
+  allow rules cover `/home/tinoy/.local/pi/foreman/**` and
+  `/home/tinoy/.local/lib/node_modules/@earendil-works/pi-coding-agent/docs/**`;
+  any other out-of-root path = use `read`/`grep` instead of retrying ctx.
 - `todo_parent` is your ONLY todo surface (there is no child-local one — never
   fabricate a task list). It records the entry on the PARENT session's durable
   branch — create / update (id + status|subject|activeForm|description) / list /
