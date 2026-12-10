@@ -1,0 +1,243 @@
+#!/usr/bin/env bash
+# touch-recover — drop the touchscreen gesture plugin's state after taps stop
+# registering.
+#
+# hyprgrass hooks Hyprland's touchDown/touchUp callbacks. Its touchDown handler
+# warps the cursor to the finger and THEN sets `cbinfo.cancelled` when its gesture
+# engine reports a gesture in progress, which skips the compositor's own touch
+# dispatch: the cursor jumps to the finger and the tap never reaches the window.
+# Its cancel path (handleCancelledGesture) is empty and its touchUp handler
+# returns early for a finger it no longer tracks, so a sequence CANCELLED at the
+# device layer — a tablet-mode flip suspends the input devices, and libinput sends
+# a cancel, not an up — can leave a phantom finger behind. Every later tap is then
+# inhibited. Unloading and reloading the plugin clears that state without a
+# compositor restart.
+#
+# Each run records the compositor state before and after the reload and then asks
+# whether the reload helped, so a later session can tell whether the reload
+# actually changed anything.
+#
+# Usage:
+#   touch-recover                 unload + reload the plugin, then ask whether it helped
+#   touch-recover --dry-run       record evidence, change nothing
+#   touch-recover --help
+set -u
+
+STATE_DIR="${XDG_STATE_HOME:-$HOME/.local/state}/touch-recover"
+LOADER="$HOME/.config/hypr/hyprgrass-load.sh"
+COMPOSITOR_LOG_DIR="${XDG_RUNTIME_DIR:-/run/user/$(id -u)}/hypr"
+
+usage() {
+  cat <<'EOF'
+usage: touch-recover [--dry-run | --help]
+
+  (no option)   unload and reload the touchscreen gesture plugin, record the
+                compositor state around the reload, then ask whether touch
+                clicking came back (y/n/s) and record the answer
+  --dry-run     record the state only, change nothing
+  --help        this text
+
+Evidence is kept in $XDG_STATE_HOME/touch-recover (default
+~/.local/state/touch-recover), one directory per run.
+EOF
+}
+
+# Resolve and create the directory for a new run.
+new_run_dir() {
+  local stamp
+  stamp="$(date -u +%Y%m%dT%H%M%SZ)"
+  mkdir -p "$STATE_DIR" || return 1
+  local dir="$STATE_DIR/run-$stamp"
+  local n=1
+  while [ -e "$dir" ]; do
+    dir="$STATE_DIR/run-$stamp-$n"
+    n=$((n + 1))
+  done
+  mkdir -p "$dir" || return 1
+  printf '%s\n' "$dir"
+}
+
+# Snapshot everything a later reading of the report needs.
+capture() {
+  local out="$1"
+  {
+    printf '# captured %s (%s)\n' "$(date '+%Y-%m-%d %H:%M:%S %Z')" "$(date -u '+%Y-%m-%dT%H:%M:%SZ')"
+    printf '\n## plugin list\n'
+    hyprctl plugin list 2>&1
+    printf '\n## touch transform\n'
+    hyprctl getoption input:touchdevice:transform 2>&1
+    printf '\n## tablet transform\n'
+    hyprctl getoption input:tablet:transform 2>&1
+    printf '\n## tablet/left_handed\n'
+    hyprctl getoption input:tablet:left_handed 2>&1
+    printf '\n## layer surfaces\n'
+    hyprctl layers 2>&1 | sed -n '1,40p'
+    printf '\n## compositor log\n'
+    local log
+    log="$(ls -t "$COMPOSITOR_LOG_DIR"/*/hyprland.log 2>/dev/null | head -1)"
+    if [ -n "$log" ]; then
+      printf 'log: %s\n' "$log"
+      printf 'lines: %s\n' "$(wc -l <"$log" 2>/dev/null)"
+      printf 'touchscreen (event3) mentions: %s\n' \
+        "$(grep -c 'event3 -' "$log" 2>/dev/null || true)"
+      printf 'gesture-plugin mentions: %s\n' \
+        "$(grep -ci 'hyprgrass' "$log" 2>/dev/null || true)"
+      printf 'device suspend/resume lines:\n'
+      grep -iE 'tablet-mode: (suspending|resuming)' "$log" 2>/dev/null | tail -8
+    else
+      printf 'log: not found under %s\n' "$COMPOSITOR_LOG_DIR"
+    fi
+  } >"$out" 2>&1
+}
+
+# The compositor matches a plugin by the exact path string it was loaded with
+# (CPluginSystem::getPluginByPath compares the stored m_path verbatim, with no
+# canonicalisation), so the unload argument must be that same string. A bare
+# plugin name is refused with "plugin not loaded" while the plugin is in fact
+# loaded. The loader script owns the path.
+plugin_path() {
+  local p=""
+  if [ -r "$LOADER" ]; then
+    p="$(sed -n 's/^[[:space:]]*PLUGIN=//p' "$LOADER" 2>/dev/null | head -1 | tr -d "\"'")"
+  fi
+  if [ -z "$p" ] || [ ! -e "$p" ]; then
+    p="$(ls -1 "${XDG_CACHE_HOME:-$HOME/.cache}"/hyprpm/*/hyprgrass/*.so /var/cache/hyprpm/*/hyprgrass/*.so 2>/dev/null | head -1)"
+  fi
+  [ -n "$p" ] && printf '%s\n' "$p"
+}
+
+plugin_loaded() {
+  hyprctl plugin list 2>/dev/null | grep -qi 'hyprgrass'
+}
+
+# Ask the operator, on the terminal they ran this from, whether the reload
+# restored touch clicking. The answer is the verdict a later session reads, so it
+# is recorded with the run rather than echoed to a transcript that scrolls away.
+ask_verdict() {
+  local dir="$1"
+  local src=/dev/tty
+  local line="" answer=""
+  # Opening /dev/tty fails with ENXIO when there is no controlling terminal —
+  # the subshell keeps the shell's own diagnostic out of the run's output. Only
+  # then fall back to stdin.
+  if ! ( : </dev/tty ) 2>/dev/null; then src=/dev/stdin; fi
+
+  printf '\nDid touch clicking come back after the reload?\n'
+  printf '  y  clicking works again\n'
+  printf '  n  still dead\n'
+  printf '  s  skip, record nothing\n'
+  printf 'Answer [y/n/s]: '
+  while [ -z "$answer" ]; do
+    if ! IFS= read -r line <"$src"; then
+      printf '\n(no answer could be read — nothing recorded)\n'
+      return 0
+    fi
+    case "$line" in
+      y | Y | yes) answer=yes ;;
+      n | N | no) answer=no ;;
+      s | S | skip | '') answer=skipped ;;
+      *) printf 'answer y, n or s: ' ;;
+    esac
+  done
+
+  local stamp
+  stamp="$(date '+%Y-%m-%d %H:%M:%S %Z')"
+  if [ "$answer" = skipped ]; then
+    printf '%s  verdict skipped\n' "$stamp" >>"$dir/verdict.txt"
+    printf 'not recorded.\n'
+  else
+    printf '%s  touch clicking returned after the reload: %s\n' "$stamp" "$answer" >>"$dir/verdict.txt"
+    printf 'recorded: %s\n' "$answer"
+  fi
+}
+
+# Resolved once, for every path through this script: the unload argument is this
+# exact string.
+plugin_so="$(plugin_path)"
+if [ -z "$plugin_so" ]; then
+  echo "touch-recover: cannot resolve the plugin path — no PLUGIN= line in $LOADER" >&2
+  echo "and no hyprgrass build under ~/.cache/hyprpm or /var/cache/hyprpm" >&2
+  exit 1
+fi
+
+case "${1:-}" in
+  -h | --help)
+    usage
+    exit 0
+    ;;
+  -n | --dry-run)
+    run="$(new_run_dir)" || exit 1
+    capture "$run/pre.txt"
+    printf 'plugin path: %s\n' "$plugin_so" >>"$run/pre.txt"
+    echo "state recorded in $run/pre.txt (nothing changed)"
+    exit 0
+    ;;
+  -v | --verdict)
+    echo "touch-recover: --verdict is gone — the run now asks for the answer" >&2
+    usage >&2
+    exit 2
+    ;;
+  '') ;;
+  *)
+    echo "touch-recover: unknown argument '$1'" >&2
+    usage >&2
+    exit 2
+    ;;
+esac
+
+if ! command -v hyprctl >/dev/null 2>&1; then
+  echo "touch-recover: hyprctl not on PATH — is this a Hyprland session?" >&2
+  exit 1
+fi
+
+run="$(new_run_dir)" || exit 1
+capture "$run/pre.txt"
+printf 'plugin path: %s\n' "$plugin_so" >>"$run/pre.txt"
+was_loaded=no
+plugin_loaded && was_loaded=yes
+
+echo "unloading the touchscreen gesture plugin ($plugin_so)"
+hyprctl plugin unload "$plugin_so" >"$run/unload.txt" 2>&1
+sleep 0.3
+if plugin_loaded; then
+  echo "touch-recover: the plugin is still loaded after unload — see $run/unload.txt" >&2
+  capture "$run/post.txt"
+  echo "report: $run"
+  exit 1
+fi
+
+if [ -x "$LOADER" ] || [ -f "$LOADER" ]; then
+  bash "$LOADER" >"$run/reload.txt" 2>&1
+else
+  echo "touch-recover: loader missing at $LOADER" >&2
+  capture "$run/post.txt"
+  echo "report: $run"
+  exit 1
+fi
+
+sleep 0.4
+capture "$run/post.txt"
+
+if plugin_loaded; then
+  {
+    printf 'reload: plugin loaded again (was loaded before this run: %s)\n' "$was_loaded"
+    printf 'the verdict recorded for this run is the answer to the prompt below\n'
+    printf '\nIf it stays dead after a reload, the gesture plugin is not the cause and the\n'
+    printf 'next suspect is Hyprland own touch swipe (gestures:workspace_swipe_touch).\n'
+  } >"$run/summary.txt"
+  cat "$run/summary.txt"
+  ask_verdict "$run"
+  echo
+  echo "report: $run"
+  exit 0
+fi
+
+{
+  printf 'reload FAILED: the plugin did not come back. See reload.txt\n'
+  printf 'The gesture plugin is now UNLOADED. Hyprland own touch handling is active.\n'
+  printf 'Test touch: if clicking works now, the plugin is confirmed as the cause.\n'
+} >"$run/summary.txt"
+cat "$run/summary.txt"
+ask_verdict "$run"
+echo "report: $run"
+exit 1

@@ -89,6 +89,20 @@
 !/.config/hosts/
 /.config/hosts/*
 !/.config/hosts/HOSTNAME/
+# A host's root/ tree holds what host-apply installs at the absolute paths the
+# files mirror, and host-apply installs only what host.conf's [roots] section
+# declares. The positive rule follows: a file under a declared roots path that a
+# restore needs is tracked, with the line that declares it —
+# etc/tlp.d/10-house-profile.conf is both — so the declaration and the tracked
+# set cannot disagree. A file left here that no declaration names is a
+# hand-placed override, and no restore installs it. This one is Firefox's
+# autoconfig pair: firefox.cfg registers a stylesheet that lives in the browser
+# profile, ignored as profile state, and it names that sheet by the profile's
+# own generated directory, so a restored machine could not use the pair even if
+# it were installed; its destination sits inside the firefox package's own
+# directory, which an upgrade can overwrite. Ignored rather than left untracked,
+# so `git clean` in this work tree cannot delete it.
+/.config/hosts/HOSTNAME/root/usr/lib/firefox/
 !/.config/environment.d/
 !/.config/autostart/
 !/.config/git/
