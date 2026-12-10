@@ -1,14 +1,13 @@
 # Contributing
 
-This repository is one machine's configuration. Most changes to it are its
-author's own; what follows is what a change from outside looks like, and what a
-change has to satisfy either way.
+This repository is one machine's configuration. What follows is what a change
+has to satisfy, and how to check it before it lands.
 
 ## The workflow
 
-There is no `npm install` and no build. Everything is a file that an application
-on this machine reads, edited in place and committed through the wrapper, which
-pairs the bare metadata directory with `$HOME`:
+There is no `npm install` and no build. Every tracked file is one an application
+on this machine reads, edited in place and committed through the wrapper that
+pairs the metadata directory with `$HOME`:
 
 ```sh
 dotfiles status                   # what differs from the recorded set
@@ -17,96 +16,132 @@ dotfiles commit -m "kitty: raise the window padding"
 dotfiles push
 ```
 
-The wrapper refuses the blanket forms of `checkout`, `restore`, `reset --hard`
-and `clean`, because the work tree is the running system. A restore is the pair it
-allows — `dotfiles read-tree HEAD` to build the index from the commit, then
-`dotfiles checkout-index -a` to write the tracked set, naming any file already in
-the way rather than overwriting it. `DOTFILES_ALLOW_DESTRUCTIVE=1` is the escape
-hatch for the forms that do overwrite.
+The wrapper refuses the blanket forms of `checkout`, `restore`, `reset --hard`,
+`reset --merge`, `clean` and `rm`, because the work tree is the running system. A
+restore is the pair it allows — `dotfiles read-tree HEAD` to build the index from
+the commit, then `dotfiles checkout-index -a` to write the tracked set, naming any
+file already in the way rather than overwriting it.
+`DOTFILES_ALLOW_DESTRUCTIVE=1` is the escape hatch for the forms that do
+overwrite, and nothing in a normal change needs it.
 
 ### The wrapper acts on the live home directory
 
 The wrapper sets `GIT_DIR="$HOME/.dotfiles.git"` and `GIT_WORK_TREE="$HOME"`
-itself, whatever the environment says. That is what makes it usable at all — git
-cannot be aimed at that pair by accident — and it is also the hazard: any command
-run through the wrapper that writes the work tree writes the home directory you
-are logged into. `checkout`, `reset`, `clean` and `restore` discard uncommitted
-work, and the work tree is the whole home directory rather than one project, so
-the loss is not confined to the file being worked on. The guards above lower the
-odds of that happening by accident; they do not make a blanket form safe.
+itself, whatever the environment already says. That is what makes it usable —
+git cannot be aimed at that pair by accident — and it is also the hazard: any
+command run through it that writes the work tree writes the home directory you
+are logged into, live application config included.
 
-Consequences worth knowing before the first command:
+```sh
+$ dotfiles checkout .
+dotfiles: refusing 'checkout (blanket form)' — it acts on the live home directory.
+dotfiles: set DOTFILES_ALLOW_DESTRUCTIVE=1 if that is really intended.
+```
 
-- Use `git` directly, with `GIT_DIR` and `GIT_WORK_TREE` set to a scratch pair,
-  for anything that has to exercise the work tree — a rehearsal, a test, a
-  scripted restore. `.github/scripts/restore-rehearsal.sh` does exactly that, and
-  refuses to run unless the wrapper it drives resolves its git directory inside
-  the scratch tree.
-- Anything that runs a variant of the wrapper — a copy, a function that calls it,
-  an env override — still ends up at the real `$HOME`. Overriding the environment
-  does not redirect it; only a wrapper whose own home is the scratch tree does.
-- `dotfiles add` and `dotfiles commit` are the safe pair, and the only wrapper
-  calls a change to this repository needs.
+The guards lower the odds of that accident. They do not make a blanket form
+safe, and they do not confine the damage: the work tree is the whole home
+directory, so a discard reaches files nobody was working on.
+
+What follows from that, before the first command:
+
+- **A rehearsal gets its own pair.** Run `git` directly, with `GIT_DIR` and
+  `GIT_WORK_TREE` pointing at a scratch tree, for anything that exercises the
+  work tree. `.github/scripts/restore-rehearsal.sh` does exactly that and
+  refuses to continue unless the wrapper it drives resolves its git directory
+  inside the scratch directory.
+- **A copied wrapper still lands on the real home.** Overriding the environment
+  does not redirect the wrapper, because it derives both values from `$HOME`.
+  Only a wrapper whose own home is the scratch tree stays inside it.
+- **`add` and `commit` are the safe pair.** They are the only wrapper calls a
+  change to this repository needs, and `status` and `check-ignore` are read-only.
 
 ## Adding a file
 
 `.gitignore` is a whitelist. Every entry at the home root is ignored unless a `!`
 line re-includes it, so a new file needs a line of its own, for the narrowest path
-that carries the change. Never add `!` for a cache, an application profile, a
-credential store or a transcript directory — the hard-deny section exists for
-exactly those. The three `.local/bin/tinshell-*` lines show the shape a symlink
-into another tree takes: named so the link is never committed at all, because the
-shell's own `setup.sh` recreates it. `/backups/` is
-hidden by the root `/*` rule and must stay that way: it holds repository history
-whose contents were deliberately removed from the tracked set, so re-including it
-publishes them in the next commit.
+that carries it.
+
+Find out which pattern is hiding a path before adding anything:
+
+```sh
+dotfiles check-ignore -v .config/kitty/kitty.conf
+```
+
+Never add `!` for a cache, an application profile, a credential store or a
+transcript directory. The hard-deny section lists those again on purpose, because
+gitignore resolves a path by the last matching pattern and a re-include of a
+parent would otherwise sweep them back in.
+
+Four shapes are worth copying:
+
+- **A symlink into another tree.** The three `.local/bin/tinshell-*` lines name
+  the link so it is never committed: the shell's `setup.sh` recreates it.
+- **A generated file the machine needs.** `.config/hypr/rules/` is ignored rather
+  than left untracked, so `git clean` in this work tree cannot delete it.
+- **A profile that must stay denied.** `.config/VSCodium/` and
+  `.config/YouTube Music/` are denied wholesale and re-opened for one stylesheet
+  each, by name.
+- **A palette carrier.** A template, its rendered file and its record take three
+  narrow lines, and the record is committed beside the file.
+
+`/backups/` is hidden by the root `/*` rule and must stay that way. It holds
+repository history whose contents were deliberately removed from the tracked
+set, so a `!/backups/` line publishes them in the next commit.
+
+A file under `.github/` needs no `.gitignore` line, because `!/.github/`
+re-includes the directory. A new script there needs no registration to be
+linted, because `shellcheck.sh` reads `git ls-files` rather than a list. To make
+one run in CI, add its step to `.github/workflows/ci.yml`.
 
 ## Commits
 
-Conventional Commits, one subject line naming the area, and a body that says why
-in terms of the configuration rather than what the diff does:
+Conventional Commits: a type, a scope naming the area, an imperative subject, and
+a body that says why in terms of the configuration rather than what the diff does.
 
 ```text
-fix(hypr): stop the idle timer locking the screen on a lap cat
+fix(hypr): give Xwayland clients the panel's native resolution
 
-The lock fires on the keyboard-idle timer while the lid is closed and a
-Bluetooth controller is waking the session…
+Xwayland was handed a 1440x900 logical screen that the compositor then
+stretched to the panel's 2880x1800, so every X11 client rendered at half
+resolution with doubled pixels. Zero scaling hands them the real pixel count.
+
+X11 clients read their scale from the X server's Xft.dpi resource rather than
+from the compositor, so the start hook merges 192 into it.
+
+Co-Authored-By: Pi (deepseek-flash)
 ```
 
+One attribution trailer, on its own line at the end.
+
 House style for anything a reader sees — comments, README text, commit bodies:
-technical fact only. No dates, no notes about how a value was discovered, no
-references to a plan document. A comment that explains a constraint is worth
-its lines; a comment that records the history of the change is not.
+technical fact only, in Canadian English. A comment that explains a constraint is
+worth its lines. A comment that records the history of the change is not: no
+dates, no account of how a value was found, no reference to a plan document.
 
 ## The installer
 
-`./install.sh <target-home>` populates a home directory from a clone of this
-repository; the README documents it for a reader who is not its author. The
-implementation is `.github/scripts/dotfiles-install.sh`, and
-`.github/scripts/installer-smoke.sh` is the job that holds it to what it
-promises.
+`./install.sh <target-home>` populates a home directory from a clone. The
+implementation is `.github/scripts/dotfiles-install.sh`, the root `install.sh`
+only forwards to it, and `.github/scripts/installer-smoke.sh` holds both to what
+they promise.
 
-Three rules a change to that script has to keep:
+Four rules a change to the installer has to keep:
 
 - **It never runs the `dotfiles` wrapper.** Every git call goes through
   `git_permitted`, whose permitted set holds no `checkout`, `reset`, `clean`,
-  `restore`, `stash` or `read-tree`: the target files are written by the script
-  itself, from the cloned commit. That is the wrapper hazard above, removed by
-  construction rather than by care.
-- **A file that exists and differs is never overwritten without `--force`.**
-  Each one is named under `skipped` in the summary, and the target is left byte
-  for byte as it was.
+  `restore`, `stash` or `read-tree`. The target files are written by the script
+  itself, from the cloned commit, which removes the wrapper hazard above by
+  construction.
+- **A file that exists and differs is never overwritten without `--force`.** It
+  is named under `skipped` in the summary and left byte for byte as it was.
 - **The placeholder set stated in the README stays complete.** A new placeholder
-  is a row in that table and a step in the installer, in the same change. A value
-  the machine must read at runtime belongs in a local artifact rather than in the
-  tracked file: a name the machine's own tool resolves as a link to the tracked
-  one. `.gitconfig` is the one tracked file the installer writes verbatim,
-  because its content is the identity the published history carries.
-
-Adding a file under `.github/` needs no `.gitignore` change — `!/.github/`
-re-includes the directory — but a file the installer should NOT write into a home
-directory belongs in its `surface` list beside `.github/`, `README.md`,
-`CONTRIBUTING.md`, `LICENSE` and `install.sh`.
+  is a row in that table and a step in the installer, in the same change.
+  `.gitconfig` is the one tracked file written verbatim, because its content is
+  the identity the published history carries.
+- **The repository's own surface is not installed.** `install.sh` skips
+  `.github/`, `README.md`, `CONTRIBUTING.md`, `LICENSE` and `install.sh` itself,
+  and names the same set in its summary. A file that must not land in a home
+  belongs in that skip, not in a new exclusion somewhere else.
 
 ## Before pushing
 
@@ -114,60 +149,119 @@ Run what CI runs. Each job is a script, so a green local run and a green CI run
 are the same run:
 
 ```sh
+export GIT_DIR="$HOME/.dotfiles.git" GIT_WORK_TREE="$HOME"
 .github/scripts/shellcheck.sh
+.github/scripts/probes.sh
 .github/scripts/secrets-scan.sh
-.github/scripts/restore-rehearsal.sh .
+.github/scripts/restore-rehearsal.sh "$HOME/.dotfiles.git"
 .github/scripts/installer-smoke.sh .
 .github/scripts/portability.sh
 .github/scripts/boundary-check.sh
+.github/scripts/palette-check.sh
 ```
 
-`shellcheck.sh` lints every shell script the repository tracks. A finding fails
-unless the same file and check appear in `.github/scripts/shellcheck-allowlist.txt`,
-which records what the tree already has; anything else has to be fixed rather
-than added to that file.
+Read each exit code, not the last line printed. A check that could not run exits
+`2`, and an empty report from a check that never ran reads exactly like a clean
+tree.
 
-`restore-rehearsal.sh` clones the repository bare into a scratch directory, restores
-the tracked set into a scratch `HOME` through a wrapper whose own home is that
-directory, and verifies the result. It is the check that catches a file that was
-added to the index but can no longer be produced from a clone. Run it with the
-repository as an argument — `"$HOME/.dotfiles.git"` here, `.` in a checkout.
+**`shellcheck.sh`** lints every tracked shell script, with the tool resolved
+before anything else so a missing checker cannot pass for a clean tree. A finding
+fails the run unless the same file and check appear in
+`shellcheck-allowlist.txt`, which records what the tree already carries — one
+entry, `.local/bin/cli-keys:SC2174`. Fix anything else; never add a line for a
+script written after the check existed.
 
-`installer-smoke.sh` installs into a scratch directory under `${TMPDIR:-/tmp}`
-and then checks what came out of it: the values the installer fills in reached the
-files the tools read — the home path substituted into the tracked files, the
-machine's name linked to the tracked declaration — every tracked wireplumber
-fragment is machine-independent, a second run wrote nothing and changed nothing, a
-pre-existing file that differs was named and left alone, and the root refusal
-fires. It checks the root forwarder too: `./install.sh` has to be executable and
-has to reach the installer it names, because a forwarder pointing at nothing fails
-silently everywhere else. It takes the checkout as an argument, and reads the
-repository — it never writes to it.
+**`probes.sh`** runs three probes — `host-apply`, `cli-keys` and `inject` —
+against fixtures each builds for itself, under a timeout so a probe that waits on
+a device fails the run instead of holding it. With no `timeout` command it exits
+`2` and runs nothing. `pi-cost-probe` and `pi-guard-probe` are not here: both
+import packages this repository does not carry, and are run by hand where the
+pi tree exists.
 
-`portability.sh` reads the tracked files for references a reader would not have:
-a home directory that is not this machine's, a checkout path the README does not
-document, or a runtime directory named by a fixed uid. Accepted references are
-recorded with their reason in `portability-allow.txt` beside it, and a record that
-no longer matches a finding is reported rather than kept.
+**`secrets-scan.sh`** runs gitleaks over the tracked files and the whole history,
+with matches redacted. gitleaks exit `1` is a leak, which is the answer the job
+exists for.
 
-`boundary-check.sh` reads the tracked set for membership rather than content: the
-shell repository owns the unit files its `setup.sh` renders and the promptd
-clients it links into `~/.local/bin`, so a path from that set tracked here again —
-by a forced `add`, a widened `.gitignore` negation or a copy placed in one of
-those directories — fails. The other jobs each read a tracked file for what it
-says and would pass.
+**`restore-rehearsal.sh`** clones the repository bare into a scratch directory,
+restores the tracked set into a scratch `HOME` through a wrapper whose own home is
+that directory, then verifies the result: the index matches the commit, the file
+count matches, every tracked symlink carries its committed target, no path
+outside the tracked set appears, and `status` comes back quiet. It is the check
+that catches a file which is in the index but can no longer be produced from a
+clone. Name the repository as the argument — `"$HOME/.dotfiles.git"` here, `.`
+in a plain checkout.
 
-## Adapting the repository to another machine
+**`installer-smoke.sh`** installs into a scratch directory under
+`${TMPDIR:-/tmp}` and checks what came out: the home path substituted into the
+tracked files, the machine's name linked to the tracked declaration, no tracked
+wireplumber fragment naming a device, a second run writing nothing and changing
+nothing, a differing file named and left alone, the root refusal firing, and
+`./install.sh --help` reaching the installer. A host that cannot exercise one of
+those announces the skip rather than passing over it in silence, so a summary
+that reads clean when a check was skipped is a summary to distrust.
 
-The README's adaptation list is the short version, and `./install.sh` is what
-creates the machine's own artifacts on the way in: it writes every tracked file
-with this home's path substituted for the one the repository carries, and links
-this machine's name to the host declaration. `--no-substitute` writes the tracked
-content exactly as committed and creates no link, for a reader who would rather do
-both by hand.
+**`portability.sh`** reads the tracked files, prose included, for references a
+reader would not have: a home directory that is not this machine's, a checkout
+path, or a runtime directory named by a fixed uid. An accepted reference is
+recorded in `portability-allow.txt` with its detector and a reason on the same
+line:
 
-In practice, past what the installer does: drop the units whose script the new
-machine does not have, and replace or delete the device rules that name hardware it
-does not have. Keep the whitelist direction of `.gitignore` and the
-wrapper — both exist because the work tree is a live system, and both stop
-working the moment the git directory moves inside it.
+```text
+.config/some/file:12|foreign-home|the example home the reader substitutes
+```
+
+A record that matches nothing is reported as stale, so an excused reference that
+moved leaves a line to delete. Exit `2` means the check did not run.
+
+**`boundary-check.sh`** reads membership rather than content. The shell's
+repository owns the unit files its `setup.sh` renders and the promptd clients it
+links into `~/.local/bin`; fourteen such paths are listed in the script, and one
+appearing in the tracked set again fails the run:
+
+```text
+boundary-check: .local/bin/prompt is tracked again
+boundary-check:   the shell repository owns that path and installs it with its setup.sh
+```
+
+Every other job reads a tracked file for what it says and would pass.
+
+**`palette-check.sh`** re-renders every carrier in `palette-targets.json` and
+compares it with the committed file and record, against the pinned palette
+revision and digest. Exit `1` is drift, and exit `2` is a run that could not
+happen; the two are never folded together.
+
+## What a reviewer applies
+
+- **The diff carries the change and nothing else.** A change to two files does
+  not stage a third, and an unrelated modification left in the work tree stays
+  out of the commit.
+- **A `!` line is narrow, and the file needs it.** A widened negation that
+  re-includes a directory is the shape that lets a credential or a cache into the
+  next stage.
+- **Nothing from the boundary list is tracked,** whether by `add -f`, a widened
+  negation or a copy placed in one of those directories.
+- **A rendered file, its template and its record move together,** and the pinned
+  palette revision moves only in a change that re-renders every carrier and
+  includes the diff.
+- **A new placeholder is a README row and an installer step.** A value the
+  machine reads at runtime belongs in a local artifact — the machine's own name
+  as a link to the tracked declaration — rather than in the tracked file.
+- **An allowlist entry carries a reason and still matches something.** A stale
+  entry is deleted with the reference it excused.
+- **A new shell script is written to pass shellcheck as it stands,** rather than
+  arriving with a line in `shellcheck-allowlist.txt`.
+- **A claim in the prose matches the tree.** A command, path, unit name or exit
+  code in `README.md` or this file is one the repository still proves; when the
+  tree changes, the sentence changes with it.
+
+## Adapting this to another machine
+
+`./install.sh` creates the machine's own artifacts on the way in: it writes every
+tracked file with the target home's path substituted, and links this machine's
+name to the host declaration. Past that, drop the units whose script the new
+machine does not have, and replace or delete the device rules that name hardware
+it does not have.
+
+Keep the whitelist direction of `.gitignore` and the wrapper. Both exist because
+the work tree is a live system, and both stop working the moment the git
+directory moves inside it.
