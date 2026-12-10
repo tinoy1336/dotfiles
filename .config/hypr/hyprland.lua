@@ -144,6 +144,23 @@ hl.window_rule({
     decorate = true,
     border_size = 1,
 })
+-- A pinned window carries a three-stop gradient while it is NOT focused. Without
+-- this it takes `border_inactive`, which is transparent, so a pinned window reads
+-- as borderless the moment focus moves off it. `focus = false` scopes the gradient
+-- to the inactive state; the focused state is set by the rule below.
+hl.window_rule({
+    name         = "pinned-border-inactive",
+    match        = { pin = true, focus = false },
+    border_color = { colors = { palette.surface_raised, palette.accent, palette.accent_tertiary }, angle = 45 },
+})
+-- Focused pinned windows take the tertiary accent as a flat 1px border, which
+-- separates a focused pinned window from the grey active border on an ordinary
+-- window without thickening the ring.
+hl.window_rule({
+    name         = "pinned-border-active",
+    match        = { pin = true, focus = true },
+    border_color = palette.accent_tertiary,
+})
 -- App-owned compositor rules are rendered into a directory beside this config, so
 -- a rule belonging to an app travels with that app. Mounted directly after the
 -- float rule above. The mount is guarded because a wildcard require matching
@@ -203,6 +220,8 @@ hl.bind(mod .. " + Right", hl.dsp.focus({ direction = "right" }))
 hl.bind(mod .. " + Up", hl.dsp.focus({ direction = "up" }))
 hl.bind(mod .. " + Down", hl.dsp.focus({ direction = "down" }))
 hl.bind(mod .. " + V", hl.dsp.window.float({ action = "toggle" }))
+-- Pinned floats stay on screen while switching workspaces; same bind unpins.
+hl.bind(mod .. " + C", hl.dsp.window.pin())
 
 hl.bind(mod .. " + SHIFT + Left", hl.dsp.window.move({ direction = "l" }))
 hl.bind(mod .. " + SHIFT + Right", hl.dsp.window.move({ direction = "r" }))
