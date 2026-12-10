@@ -10,8 +10,7 @@
   "centre": {
     "width": 500,
     "minHeight": 220,
-    "maxHeight": 600,
-    "height": 600
+    "maxHeight": 600
   },
   "grouping": {
     "enabled": true
@@ -102,9 +101,7 @@
     "bodyImageRadius": 12,
     "summaryFontSize": 14,
     "bodyFontSize": 13,
-    "timeFontSize": 14,
-    "bodyImageWidth": 200,
-    "bodyImageHeight": 100
+    "timeFontSize": 14
   },
   "behaviour": {
     "hideOnAction": true
