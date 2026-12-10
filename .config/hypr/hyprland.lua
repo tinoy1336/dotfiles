@@ -39,6 +39,14 @@ hl.monitor({
 })
 
 hl.config({
+    -- The panel is 2880x1800 at scale 2, and by default Xwayland is handed a
+    -- 1440x900 screen that the compositor then stretches back up, so every X11
+    -- client renders at half resolution and its pixels are doubled. Zero scaling
+    -- gives X clients the real pixel count instead; the scale reaches them as the
+    -- Xft.dpi resource, merged from the start hook below.
+    xwayland = {
+        force_zero_scaling = true,
+    },
     cursor = {
         -- Hyprland 0.56 defaults this to true, but this machine is a touchscreen
         -- convertible: folded into tablet mode the touchpad is suspended, only
@@ -125,6 +133,10 @@ hl.on("hyprland.start", function()
     -- .target is inactive here, so its WantedBy= wiring needs this explicit start.
     hl.exec_cmd("systemctl --user start hypridle")
     hl.exec_cmd("gnome-keyring-daemon --start --components=secrets")
+    -- Xwayland reads its scale from the Xft.dpi resource, never from the
+    -- compositor, so zero-scaled X11 clients need it merged (192 = 2x). Xwayland
+    -- appears a couple of seconds after the compositor, hence the retry.
+    hl.exec_cmd("sh -c 'for i in $(seq 60); do echo \"Xft.dpi: 192\" | xrdb -merge - 2>/dev/null && exit 0; sleep 0.5; done'")
 end)
 
 hl.bind(mod .. " + Return", hl.dsp.exec_cmd(terminal))
