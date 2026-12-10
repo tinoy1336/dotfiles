@@ -19,11 +19,8 @@
  * only the mismatched digest VALUES are replaced, so the rest of product.json
  * stays byte-identical.
  *
- * UNVALIDATED as of authoring (2026-09-06): written file-side under the
- * zero-window rule. It MUST be validated live before trusting it — see
- * dave-3.md "Validation recipe". It is guarded: any missing expected input
- * aborts with exit!=0 (pacman hook then reports failure) instead of writing
- * a half-patch.
+ * It is guarded: any missing expected input aborts with exit!=0 (pacman hook then
+ * reports failure) instead of writing a half-patch.
  *
  * Usage: node vibrancy-reapply.js [--ext-dir <vc-ext-dir>] [--dry-run]
  */
@@ -90,36 +87,49 @@ const osType = require(path.join(extDir, 'platform.js')); // 'unknown' | 'win10'
 // ---- read user VC config (settings.json lives outside /usr/share/code and
 // survives code updates — this is the source of theme/opacity/windowMode) ----
 function readUserConfig() {
-  const settingsPath = process.env.XDG_CONFIG_HOME
-    ? path.join(process.env.XDG_CONFIG_HOME, 'Code', 'User', 'settings.json')
-    : path.join(HOME, '.config', 'Code', 'User', 'settings.json');
+  const base = process.env.XDG_CONFIG_HOME || path.join(HOME, '.config');
+  // The two products keep separate profiles, and the glass settings live in
+  // whichever one is installed, so the profile directory is probed rather than
+  // assumed: assuming the old name silently falls back to defaults and bakes a
+  // patch with no theme, no opacity and no imported stylesheet.
+  const settingsPath = firstExisting([
+    path.join(base, 'VSCodium', 'User', 'settings.json'),
+    path.join(base, 'Code', 'User', 'settings.json'),
+  ]);
   let cfg = {};
   try {
     const raw = fs.readFileSync(settingsPath, 'utf8');
-    // targeted extraction of vscode_vibrancy.* keys: values are simple JSON
-    // scalars/enums/arrays (no nesting), so a value-scoped regex is robust to
-    // comments + CRLF without needing a full JSONC parser. Matches
-    // "vscode_vibrancy.key" : <value> where value runs to the next top-level
-    // comma/brace — bounded by scanning balanced brackets for arrays.
-    const re = /"vscode_vibrancy\.([A-Za-z0-9_.]+)"\s*:\s*([^,\n}]+[^\s,}])/g;
-    let m;
-    const got = {};
-    while ((m = re.exec(raw)) !== null) {
-      let val = m[2].trim();
-      // value could be an array [a, b, c] — extend to closing bracket
-      if (val.startsWith('[')) {
-        let depth = 0;
-        let end = re.lastIndex - 1;
-        for (; end < raw.length; end++) {
-          if (raw[end] === '[') depth++;
-          else if (raw[end] === ']') { depth--; if (depth === 0) break; }
-        }
-        val = raw.slice(re.lastIndex - m[2].trim().length, end + 1);
-        re.lastIndex = end + 1;
+    // The settings file is JSONC: comments and trailing commas are legal there
+    // and a value-scoped regex mis-reads a multi-line array, which silently
+    // dropped every imported stylesheet from the patch. Strip comments outside
+    // strings, drop trailing commas, then parse the document as a whole.
+    let out = '';
+    let inStr = false;
+    let esc = false;
+    for (let i = 0; i < raw.length; i++) {
+      const ch = raw[i];
+      const nxt = raw[i + 1];
+      if (inStr) {
+        out += ch;
+        if (esc) esc = false;
+        else if (ch === '\\') esc = true;
+        else if (ch === '"') inStr = false;
+        continue;
       }
-      try { got[m[1]] = JSON.parse(val); } catch { /* ignore unparsable */ }
+      if (ch === '"') { inStr = true; out += ch; continue; }
+      if (ch === '/' && nxt === '/') { while (i < raw.length && raw[i] !== '\n') i++; out += '\n'; continue; }
+      if (ch === '/' && nxt === '*') {
+        i += 2;
+        while (i < raw.length && !(raw[i] === '*' && raw[i + 1] === '/')) i++;
+        i += 1;
+        continue;
+      }
+      out += ch;
     }
-    Object.assign(cfg, got);
+    const doc = JSON.parse(out.replace(/,(\s*[}\]])/g, '$1'));
+    for (const [key, value] of Object.entries(doc)) {
+      if (key.startsWith('vscode_vibrancy.')) cfg[key.slice('vscode_vibrancy.'.length)] = value;
+    }
   } catch (err) {
     console.warn('vibrancy-reapply: could not read VC settings (' + err.message + '); using defaults');
   }
