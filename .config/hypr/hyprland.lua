@@ -77,6 +77,9 @@ hl.config({
             size = 4,
             passes = 2,
             new_optimizations = true,
+            -- Popup surfaces (menus, tooltips, dropdowns) frost too, which is what
+            -- gives the browser's and the shell's menus their glass ground.
+            popups = true,
         }
     },
     -- A fullscreen video marked as high dynamic range switches the panel into HDR
