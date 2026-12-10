@@ -28,3 +28,48 @@
   display: none;
 }
 */
+
+/* Sidebar surfaces. The viewlet title strip and every collapsible section row
+   beneath it (TINSHELL, OUTLINE, TIMELINE, and each pane header a view
+   contributes) read as solid panels over the frost, because a theme that ships
+   its own CSS paints them with an opaque background rather than leaving the
+   colour key in charge. The same values are set as sideBarTitle.* and
+   sideBarSectionHeader.* in settings.json; these rules hold when the theme's
+   stylesheet wins the cascade. */
+.monaco-workbench .part.sidebar .composite.title,
+.monaco-workbench .part.sidebar .pane-header {
+  background-color: transparent !important;
+}
+
+/* Buttons. The dropdown, debug and dialog buttons are filled with a solid
+   theme colour, so they read as opaque slabs over the frost. Filling them with
+   a translucent white and a hairline border keeps them legible on any backdrop
+   while letting the frost through. */
+.monaco-workbench .monaco-button,
+.monaco-workbench .monaco-text-button {
+  background-color: rgba(255, 255, 255, 0.08) !important;
+  border: 1px solid rgba(255, 255, 255, 0.16) !important;
+  color: #e8eaed !important;
+}
+.monaco-workbench .monaco-button:hover,
+.monaco-workbench .monaco-text-button:hover {
+  background-color: rgba(255, 255, 255, 0.18) !important;
+}
+
+/* Editing surface. The colour key alone did not darken it: the theme paints the
+   editor's own background on the Monaco element, so the setting never showed.
+   These two elements are the visible field behind the text and the gutter strip
+   beside it, and forty percent black keeps code separated from a bright
+   wallpaper without turning the pane into a slab. */
+.monaco-workbench .monaco-editor .monaco-editor-background,
+.monaco-workbench .monaco-editor .margin {
+  background-color: rgba(0, 0, 0, 0.4) !important;
+}
+
+/* An empty editor group paints nothing, so it shows the raw window background.
+   This gives it the same field as a filled editor, less a little, so opening a
+   file does not make the pane jump in weight. */
+.monaco-workbench .editor-group-container.empty .editor-group-letterpress,
+.monaco-workbench .part.editor > .content .empty-editor {
+  background-color: rgba(0, 0, 0, 0.3) !important;
+}
