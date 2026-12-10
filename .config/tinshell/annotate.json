@@ -13,7 +13,7 @@
     "defaultHeight": 450
   },
   "tools": {
-    "lineWidth": 4,
+    "lineWidth": 15,
     "fontSize": 24,
     "colours": [
       "#8ab5f7",
