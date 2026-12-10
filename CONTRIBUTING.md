@@ -72,7 +72,7 @@ transcript directory. The hard-deny section lists those again on purpose, becaus
 gitignore resolves a path by the last matching pattern and a re-include of a
 parent would otherwise sweep them back in.
 
-Four shapes are worth copying:
+Four shapes are worth copying, and a fifth decides a whole class of file:
 
 - **A symlink into another tree.** The three `.local/bin/tinshell-*` lines name
   the link so it is never committed: the shell's `setup.sh` recreates it.
@@ -83,6 +83,18 @@ Four shapes are worth copying:
   each, by name.
 - **A palette carrier.** A template, its rendered file and its record take three
   narrow lines, and the record is committed beside the file.
+
+A fifth shape is the one to reach for before adding any file a program writes.
+**A setting a person chooses is tracked, and a file a running program rewrites is
+not.** What a writer leaves in its own config file — the version it last ran, an
+association block it regenerated, the page it was left on — is not a value
+anybody chose, so it does not belong in a diff. The test is what the file mostly
+holds. Predominantly a moment, such as window geometry or a last-selected tab,
+and the file is ignored rather than left untracked, so `git clean` cannot delete
+it. Predominantly a choice and it stays tracked even though the program writes
+it: `.config/htop/htoprc` carries a person's columns, meters and hide rules above
+its sort keys, so it is tracked, and TLPUI's `tlpui.cfg` carries a window
+position, a last category and two sizes, so it is not.
 
 `/backups/` is hidden by the root `/*` rule and must stay that way. It holds
 repository history whose contents were deliberately removed from the tracked
@@ -238,6 +250,10 @@ happen; the two are never folded together.
 - **A `!` line is narrow, and the file needs it.** A widened negation that
   re-includes a directory is the shape that lets a credential or a cache into the
   next stage.
+- **A runtime-written file is ignored, and its classification matches what it
+  holds.** A file a program rewrites stays out unless the content is mostly a
+  person's choice, and whichever way it goes the reason is recorded beside the
+  line rather than left to the next reader.
 - **Nothing from the boundary list is tracked,** whether by `add -f`, a widened
   negation or a copy placed in one of those directories.
 - **A rendered file, its template and its record move together,** and the pinned

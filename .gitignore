@@ -97,12 +97,41 @@
 # with it, and no other file in that directory carries intent
 /.config/git/*
 !/.config/git/ignore
-# hand-written single files
-!/.config/mimeapps.list
+# hand-written single files. The two kept here are a program's own config file
+# too, and stay tracked because what they hold is a choice: the XDG user
+# directories are nine directory choices, and pavucontrol's file is two window
+# dimensions at their defaults under six filter preferences
 !/.config/user-dirs.dirs
 !/.config/pavucontrol.ini
 !/.config/kwalletrc
 !/.config/youtube-music-flags.conf
+
+# --- 3b. configuration a running program rewrites ----------------------------
+# A setting a person chooses is tracked; a file that a running program rewrites
+# is not. The writer puts its own bookkeeping in the same document — the version
+# it last ran, a regenerated block, the page it was left on — so the next write
+# dirties the tree with something nobody chose, and a restore then carries a
+# moment as though it were intent.
+#
+# Which side a file falls on is decided by what it mostly holds. Predominantly a
+# moment — window geometry, a last-selected tab, a scroll offset, an association
+# block some application regenerated — and it belongs here. Predominantly a
+# choice a person made, and it stays tracked even though the program writes it:
+# .config/htop/htoprc keeps htop's columns, meters and hide rules above its two
+# sort keys, so it is tracked.
+#
+# Each path below is ignored as well as untracked. An untracked path in this
+# work tree is a path `git clean` can remove, and this work tree is the running
+# home directory; .config/hypr/rules/ is ignored for the same reason.
+# TLPUI's window position, its last category and its scroll offset, beside one
+# language choice
+/.config/tlpui/tlpui.cfg
+# EasyEffects' last page and preset sheet, and the last input and output device
+# it opened, beside three pipeline and spectrum choices
+/.config/easyeffects/db/easyeffectsrc
+# the media association block an application registers its handlers into, which
+# is most of the file, beside four scheme handlers
+/.config/mimeapps.list
 
 # --- 4. ~/.local: only bin/ (user-owned scripts) ------------------------------
 !/.local/
@@ -364,7 +393,11 @@ __pycache__/
 !/.pi/settings.json
 !/.pi/agent/
 /.pi/agent/*
-!/.pi/agent/settings.json
+# the tool rewrites this file as it works — the changelog version it last ran,
+# the extension versions it has already introduced, the notices it has shown —
+# so it is the class section 3b keeps out: a write lands carrying values nobody
+# chose. The model table beside it is a person's list and stays tracked
+/.pi/agent/settings.json
 !/.pi/agent/models.json
 # a search-provider key, the agent's auth store, machine trust, crash logs, the
 # generated model catalogue and the glyph dataset a package install writes

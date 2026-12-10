@@ -159,7 +159,8 @@ machine is not that author's.
 re-includes the directories and files that carry intent. Adding a file means
 adding a `!` line for the narrowest path that carries it.
 
-Three rules in that file are load-bearing:
+Three rules in that file are load-bearing, and one further rule decides a whole
+class of file:
 
 - **`/backups/` must never be re-included.** It holds repository history whose
   contents were deliberately removed from the tracked set, so a `!/backups/`
@@ -172,6 +173,22 @@ Three rules in that file are load-bearing:
   `.config/YouTube Music/` are denied wholesale and re-included one narrow file
   at a time, for the stylesheets those applications open by name. Every sibling
   — an OSCrypt key blob, cookies, a scrobbling session — stays out.
+
+One more rule decides a whole class of file. **A setting a person chooses is
+tracked, and a file a running program rewrites is not.** What a writer leaves
+behind — the version it last ran, an association block it regenerated, the page
+it was left on — is nobody's choice, so it does not belong in a diff, and a
+restore that carried it would install a moment as though it were intent. The
+test is what the file mostly holds: predominantly a moment, such as window
+geometry or a last-selected tab, and it is ignored; predominantly a choice, and
+it stays tracked even though the program writes it. There is no path in the
+repository where a person's value lives and the program's bookkeeping does not,
+so the classification is per file rather than per program.
+
+Such a file is ignored as well as untracked. An untracked path here is a path
+`git clean` can remove, and the work tree is the running home directory.
+`.config/hypr/rules/` and `.pi/agent/canon/` were the first two entries of that
+class; its own section of `.gitignore` states the rule and lists the rest.
 
 `.config/git/ignore` is the second, functional ignore for the whole home
 directory, named by `core.excludesFile`. It holds one entry,
@@ -189,9 +206,9 @@ directory, named by `core.excludesFile`. It holds one entry,
 | `.config/wireplumber/` | three drop-ins: any Bluetooth sink takes the default slot, a route with nothing stored starts at one volume, and the stale default-target restore is disabled so those two decide |
 | `.config/colourway/` | `palette.json`, the source of every rendered colour, and the KDE carrier beside it |
 | `.config/gtk-3.0/`, `.config/gtk-4.0/` | GTK theming, window-decoration assets, and the rendered palette each `gtk.css` imports |
-| `.config/` (single files) | terminal, launcher, audio, file-dialog, htop, yad, portal and desktop-entry config, `mimeapps.list`, the XDG user directories, and `.config/environment.d/` |
+| `.config/` (single files) | terminal, launcher, audio, file-dialog, htop, yad, portal and desktop-entry config, the XDG user directories, and `.config/environment.d/` |
 | `.local/bin/` | the wrapper, `host-apply`, `cli-keys`, `inject`, `auto-rotate`, `wallpapers-sync`, `hypr-dpms`, `shell-mem-probe`, `reload-bluetooth`, `fix-asus-kbd`, the sudo shim and the pi wrapper scripts. The promptd clients and the three `tinshell-*` links into the shell's tree are ignored: that tree's `setup.sh` recreates them |
-| `.pi/` | the pi configuration: settings, the provider table, the locally authored extensions, the skills, the package patch set with its applier and self test, the test rigs, and the rendered theme |
+| `.pi/` | the pi configuration: the provider table, the locally authored extensions, the skills, the package patch set with its applier and self test, the test rigs, and the rendered theme. `agent/settings.json` is not here: the tool rewrites it as it works, so a restore starts the tool on its shipped defaults |
 | `.local/pi/foreman/` | two protocol documents for a supervised pi run |
 | shell and identity | `.zshrc`, `.zshenv`, `.bashrc`, `.bash_profile`, `.bash_logout`, `.gitconfig`, `.tmux.conf`, `.gtkrc-2.0` |
 | `.github/` | the CI workflow and the eight scripts it runs |
@@ -201,10 +218,21 @@ directory, named by `core.excludesFile`. It holds one entry,
 Credential stores and key material — `~/.npmrc`, `~/.config/gh/`, the keyrings,
 the pass-cli vault's local key store, `~/.local/share/cli-keys/`; pi state
 under `~/.pi/` beyond the narrow config paths above, which excludes `auth.json`,
-the sessions, the npm package tree, the canon store and the tariff table;
+the sessions, the npm package tree, the canon store, `.pi/agent/settings.json`
+and the tariff table;
 machine state under `~/.local/state/` and `~/.local/share/`; caches, shell
 history, browser profiles; and the shell's own project tree, a separate
 repository, whose unit files and promptd clients are installed by its `setup.sh`.
+
+Four files a running program owns go with that state rather than with the
+configuration, each with the moment its writer leaves in it: TLPUI's window
+position and last category beside one language choice, EasyEffects' last page,
+preset sheet and last devices beside three pipeline choices, and the media
+association block an application regenerates into `mimeapps.list` beside four
+scheme handlers — most of that file's length is the block. `.config/htop` and
+`.config/pavucontrol.ini` are written by their programs too and stay tracked,
+because what they hold is predominantly a choice: htop's columns, meters and
+hide rules, and pavucontrol's filter preferences.
 
 This is not a backup of the home directory, and not a portable dotfiles setup:
 the tracked set is one installed system's configuration, and the installer fills
@@ -333,7 +361,7 @@ checkout and a gate can compare it.
 | KDE and Plasma | `.config/colourway/kdeglobals.colours.template.ts` | `.config/colourway/kdeglobals.colours.ini`, merged by hand |
 | the chat client | `.config/vesktop/settings/quickCss.template.ts` | `.config/vesktop/settings/quickCss.css`, watched by the client |
 | the music player | `.config/YouTube Music/themes/house.template.ts` | `.config/YouTube Music/themes/house.css`, added to the player's theme list by hand |
-| pi | `.pi/agent/themes/house.template.ts` | `.pi/agent/themes/house.json`, selected by `.pi/agent/settings.json` |
+| pi | `.pi/agent/themes/house.template.ts` | `.pi/agent/themes/house.json`, selected by `.pi/agent/settings.json`, which the tool rewrites and the tracked set does not carry, so a restore installs the theme without selecting it |
 | the boot menu | `.config/hosts/HOSTNAME/root/boot/grub/themes/house/theme.template.ts` | `.config/hosts/HOSTNAME/root/boot/grub/themes/house/theme.txt`, installed by `host-apply` and read by `grub-mkconfig`. Its template sits beside it and is never installed, so a palette bump leaves the menu stale until it is rendered again |
 
 Generation is only the first fact about a carrier. The second is whether the
