@@ -72,7 +72,7 @@ transcript directory. The hard-deny section lists those again on purpose, becaus
 gitignore resolves a path by the last matching pattern and a re-include of a
 parent would otherwise sweep them back in.
 
-Four shapes are worth copying, and a fifth decides a whole class of file:
+Five shapes are worth copying, and a sixth decides a whole class of file:
 
 - **A symlink into another tree.** The three `.local/bin/tinshell-*` lines name
   the link so it is never committed: the shell's `setup.sh` recreates it.
@@ -83,8 +83,16 @@ Four shapes are worth copying, and a fifth decides a whole class of file:
   each, by name.
 - **A palette carrier.** A template, its rendered file and its record take three
   narrow lines, and the record is committed beside the file.
+- **A root file the host declaration installs.** A file under
+  `.config/hosts/HOSTNAME/root/` that a `[roots]` line in `host.conf` names is
+  tracked with that line, so the declaration and the tracked set cannot
+  disagree: `root/etc/tlp.d/10-house-profile.conf` and
+  `etc/tlp.d/10-house-profile.conf = 0644` are one change. A file under `root/`
+  that no line names is a hand-placed override no restore installs, so it is
+  ignored rather than left untracked, with its reason beside the line —
+  `.config/hosts/HOSTNAME/root/usr/lib/firefox/` is that case.
 
-A fifth shape is the one to reach for before adding any file a program writes.
+A sixth shape is the one to reach for before adding any file a program writes.
 **A setting a person chooses is tracked, and a file a running program rewrites is
 not.** What a writer leaves in its own config file — the version it last ran, an
 association block it regenerated, the page it was left on — is not a value

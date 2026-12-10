@@ -207,7 +207,7 @@ directory, named by `core.excludesFile`. It holds one entry,
 | `.config/colourway/` | `palette.json`, the source of every rendered colour, and the KDE carrier beside it |
 | `.config/gtk-3.0/`, `.config/gtk-4.0/` | GTK theming, window-decoration assets, and the rendered palette each `gtk.css` imports |
 | `.config/` (single files) | terminal, launcher, audio, file-dialog, htop, yad, portal and desktop-entry config, the XDG user directories, and `.config/environment.d/` |
-| `.local/bin/` | the wrapper, `host-apply`, `cli-keys`, `inject`, `auto-rotate`, `wallpapers-sync`, `hypr-dpms`, `shell-mem-probe`, `reload-bluetooth`, `fix-asus-kbd`, the sudo shim and the pi wrapper scripts. The promptd clients and the three `tinshell-*` links into the shell's tree are ignored: that tree's `setup.sh` recreates them |
+| `.local/bin/` | the wrapper, `host-apply`, `cli-keys`, `inject`, `auto-rotate`, `wallpapers-sync`, `hypr-dpms`, `shell-mem-probe`, `reload-bluetooth`, `fix-asus-kbd`, `touch-recover`, the sudo shim and the pi wrapper scripts. The promptd clients and the three `tinshell-*` links into the shell's tree are ignored: that tree's `setup.sh` recreates them |
 | `.pi/` | the pi configuration: the provider table, the locally authored extensions, the skills, the package patch set with its applier and self test, the test rigs, and the rendered theme. `agent/settings.json` is not here: the tool rewrites it as it works, so a restore starts the tool on its shipped defaults |
 | `.local/pi/foreman/` | two protocol documents for a supervised pi run |
 | shell and identity | `.zshrc`, `.zshenv`, `.bashrc`, `.bash_profile`, `.bash_logout`, `.gitconfig`, `.tmux.conf`, `.gtkrc-2.0` |
@@ -316,6 +316,16 @@ A declared root file that is missing from the overlay stops the run too:
 `host-apply: declared root file is missing from the overlay: …`. `HOST_APPLY_HOST`
 overrides the machine name, for exercising a dry run against another
 declaration.
+
+The tracked set follows the declaration rather than the directory. A file under
+`root/` that a `[roots]` line names is tracked with that line, so the declaration
+and the tracked set cannot disagree: `root/etc/tlp.d/10-house-profile.conf`, the
+machine's TLP power profile, arrived with
+`etc/tlp.d/10-house-profile.conf = 0644` beside it. A file under `root/` that no
+line names is a hand-placed override that no restore installs, so it is ignored
+with the reason beside the line, and `git clean` in a live home cannot take it.
+`root/usr/lib/firefox/` is that case: no package owns its two files, nothing
+regenerates them, and no `[roots]` line names them, so they stay out.
 
 ## The start-up chain
 
