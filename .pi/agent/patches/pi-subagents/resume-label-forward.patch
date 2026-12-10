@@ -1,6 +1,6 @@
 --- a/src/extension/rpc.js
 +++ b/src/extension/rpc.js
-@@ -410,6 +410,11 @@
+@@ -439,6 +439,11 @@
          action: "resume",
          ...target,
          message: input.message.trim(),
@@ -14,7 +14,7 @@
  }
 --- a/src/runs/foreground/subagent-executor.js
 +++ b/src/runs/foreground/subagent-executor.js
-@@ -1753,6 +1753,12 @@
+@@ -1988,6 +1988,12 @@
          agent: target.agent,
          task: buildRevivedAsyncTask(target, effectiveFollowUp),
          goal: effectiveFollowUp,
@@ -26,4 +26,4 @@
 +        ...(typeof input.params.label === "string" && input.params.label.trim() ? { label: input.params.label.trim() } : {}),
          agentConfig,
          recoveryAgentConfig,
-         ctx: compactOptional({
+         carriedRequiredLauncher: recoveryDescriptor?.requiredLauncher,

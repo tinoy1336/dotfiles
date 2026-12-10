@@ -6,27 +6,6 @@
 +    // caller that names its children (the foreman fleet) can show those names.
 +    label: Type.Optional(Type.String({ description: "Optional user-facing display name; status surfaces show it in place of the child agent name." })),
      extensionBindings: Type.Optional(Type.Unsafe({ type: "object", maxProperties: 16, additionalProperties: true, description: "Child-only plain JSON; package.name/1; depth 16, 256 props, 16 KiB." })),
---- a/src/runs/background/async-execution.js
-+++ b/src/runs/background/async-execution.js
-@@ -1712,2 +1712,5 @@
-     const initialStatusAt = Date.now();
-+    // The child rebuilds every status step from this launch config, so the label rides the
-+    // launch step too: a pre-write alone is overwritten by the child’s first status write.
-+    const displayLabel = typeof params.label === "string" && params.label.trim() ? params.label.trim() : undefined;
-     const initialCompletionOwnerId = ctx.completionOwnerId ?? currentCompletionOwnerId();
-@@ -1724,2 +1727,3 @@
-                     task: taskText,
-+                    ...(displayLabel ? { label: displayLabel } : {}),
-                     ...(agentConfig.runner ? { runner: agentConfig.runner } : {}),
-@@ -2030,7 +2030,7 @@
-             chainStepCount: 1,
-             ...(lane ? { lane } : {}),
-             ...(launcher ? { launcher } : {}),
--            steps: [{ agent, status: "pending", ...(lane ? { lane } : {}), ...(model ? { model } : {}), ...(contextLimit !== undefined ? { contextLimit } : {}) }],
-+            steps: [{ agent, status: "pending", ...(lane ? { lane } : {}), ...(model ? { model } : {}), ...(contextLimit !== undefined ? { contextLimit } : {}), ...(displayLabel ? { label: displayLabel } : {}) }],
-         }, path.join(asyncDir, "status.json"), launchParentSessionId, (proof) => emitProcessTerminalEvent(ctx, proof), (runnerProcessInstanceId) => params.activeAsyncCapacity?.markStarted(runnerProcessInstanceId), params.requestedCwd ?? runnerCwd);
-     }
-     catch (error) {
 --- a/src/tui/render.js
 +++ b/src/tui/render.js
 @@ -1043,3 +1043,15 @@

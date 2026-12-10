@@ -46,7 +46,6 @@ SEED_FILES=(
 	"$FIXTURES/rpiv-todo/pre-patch/index.ts.$TODO_SEED_VERSION"
 	"$FIXTURES/pi-subagents/pre-patch/schemas.js.$SUB_SEED_VERSION"
 	"$FIXTURES/pi-subagents/pre-patch/rpc.js.$SUB_SEED_VERSION"
-	"$FIXTURES/pi-subagents/pre-patch/async-execution.js.$SUB_SEED_VERSION"
 	"$FIXTURES/pi-subagents/pre-patch/subagent-executor.js.$SUB_SEED_VERSION"
 	"$FIXTURES/pi-subagents/pre-patch/render.js.$SUB_SEED_VERSION"
 	"$FIXTURES/pi-subagents/pre-patch/subagent-control.js.$SUB_SEED_VERSION"
@@ -144,7 +143,6 @@ mkdir -p "$WORK/mirror/@juicesharp/rpiv-todo" "$WORK/mirror/pi-subagents/src/ext
 cp -p "$FIXTURES/rpiv-todo/pre-patch/index.ts.$TODO_SEED_VERSION" "$WORK/mirror/@juicesharp/rpiv-todo/index.ts"
 cp -p "$FIXTURES/pi-subagents/pre-patch/schemas.js.$SUB_SEED_VERSION" "$WORK/mirror/pi-subagents/src/extension/schemas.js"
 cp -p "$FIXTURES/pi-subagents/pre-patch/rpc.js.$SUB_SEED_VERSION" "$WORK/mirror/pi-subagents/src/extension/rpc.js"
-cp -p "$FIXTURES/pi-subagents/pre-patch/async-execution.js.$SUB_SEED_VERSION" "$WORK/mirror/pi-subagents/src/runs/background/async-execution.js"
 cp -p "$FIXTURES/pi-subagents/pre-patch/subagent-executor.js.$SUB_SEED_VERSION" "$WORK/mirror/pi-subagents/src/runs/foreground/subagent-executor.js"
 cp -p "$FIXTURES/pi-subagents/pre-patch/render.js.$SUB_SEED_VERSION" "$WORK/mirror/pi-subagents/src/tui/render.js"
 cp -p "$FIXTURES/pi-subagents/pre-patch/subagent-control.js.$SUB_SEED_VERSION" "$WORK/mirror/pi-subagents/src/runs/shared/subagent-control.js"
@@ -185,7 +183,6 @@ fi
 for pair in \
 	"$WORK/mirror/@juicesharp/rpiv-todo/index.ts:$TODO_PKG/index.ts" \
 	"$WORK/mirror/pi-subagents/src/extension/schemas.js:$SUB_PKG/src/extension/schemas.js" \
-	"$WORK/mirror/pi-subagents/src/runs/background/async-execution.js:$SUB_PKG/src/runs/background/async-execution.js" \
 	"$WORK/mirror/pi-subagents/src/runs/foreground/subagent-executor.js:$SUB_PKG/src/runs/foreground/subagent-executor.js" \
 	"$WORK/mirror/pi-subagents/src/extension/rpc.js:$SUB_PKG/src/extension/rpc.js" \
 	"$WORK/mirror/pi-subagents/src/runs/shared/subagent-control.js:$SUB_PKG/src/runs/shared/subagent-control.js" \

@@ -5,8 +5,7 @@ agent type. The foreman fleet passes its crew name (`alice`, `bob`, …) as the 
 `label`; without this patch every crew row reads `worker`.
 
 Files touched: `src/extension/schemas.js`, `src/runs/foreground/subagent-executor.js`,
-`src/runs/background/async-execution.js`, `src/tui/render.js`. Nothing else in the
-package changes.
+`src/tui/render.js`. Nothing else in the package changes.
 
 ## What each hunk does
 
@@ -19,13 +18,13 @@ package changes.
    (`runAsyncPath`) into `executeAsyncSingle`. Without this hop the spawn param
    died at the executor boundary: the fleet sent a label and nothing downstream
    ever saw it.
-3. `src/runs/background/async-execution.js` — declares `label` on
-   `AsyncSingleParams`, derives `displayLabel` once at the spawn site, and puts it
-   on the step of the launch config the child runner is started from as well as on
-   the initial status step written to `status.json`. Both are needed: the child
-   rebuilds every status step from that launch config (`step.label`, see hunk 4's
-   counterpart in `subagent-runner.ts:2038`), so the pre-write alone is overwritten
-   by the child's first status write moments later.
+3. `src/runs/background/async-execution.js` — no longer patched. pi-subagents
+   0.90.0 forwards `params.label` itself, onto both the launch step the child
+   runner is started from and the initial status step written to `status.json`, so
+   the forward-only hunks this patch used to carry would duplicate code that is
+   already there. It keeps no hunks for that file and the manifest carries no
+   marker for it; the row label still depends on `subagent-executor.js` passing
+   the label through and on `render.js` reading it back off the step.
 4. `src/tui/render.js` — adds `singleChildDisplayLabel(job)` and consults it from
    `widgetJobName` (the row label of the async-agents panel, `render.ts:2935` via
    `appendJob`) and from `singleChildAgentName` (the single-job and child-row
@@ -60,11 +59,10 @@ npm overwrites the package directory, so the patch has to be re-applied:
 
     patch -p1 -d /home/tinoy/.pi/agent/npm/node_modules/pi-subagents < /home/tinoy/.pi/agent/patches/pi-subagents/label-display-name.patch
 
-`pre-patch/` holds byte-identical copies of the four targets, one set per package version
-(`schemas.js.0.71.0`, `subagent-executor.js.0.71.0`, `async-execution.js.0.71.0`,
-`render.js.0.71.0` for the installed version, whose sources are compiled `.js`; the
-0.68.0 `.ts` copies are kept for the older layout) plus the superseded patch text
-(`label-display-name.patch.pre-rebase`). To revert a half-applied patch, either
+`pre-patch/` holds byte-identical copies of the three targets, one set per package version
+(`schemas.js.0.90.0`, `subagent-executor.js.0.90.0`, `render.js.0.90.0` for the installed
+version, whose sources are compiled `.js`; the 0.68.0 `.ts` copies are kept for the older
+layout) plus the superseded patch text (`label-display-name.patch.pre-rebase`). To revert a half-applied patch, either
 `patch -p1 -R` with this patch or copy the pre-patch files back over the package
 files.
 
@@ -72,11 +70,10 @@ files.
 
     grep -c 'Optional user-facing display name' /home/tinoy/.pi/agent/npm/node_modules/pi-subagents/src/extension/schemas.js
     grep -c 'label: params.label.trim()'       /home/tinoy/.pi/agent/npm/node_modules/pi-subagents/src/runs/foreground/subagent-executor.js
-    grep -c 'displayLabel ? { label: displayLabel }' /home/tinoy/.pi/agent/npm/node_modules/pi-subagents/src/runs/background/async-execution.js
     grep -c 'singleChildDisplayLabel'          /home/tinoy/.pi/agent/npm/node_modules/pi-subagents/src/tui/render.js
 
-`1` / `1` / `2` / `3` = applied (the render count is the definition plus two call
-sites, the async-execution count is the launch step and the initial status step).
+`1` / `1` / `3` = applied (the render count is the definition plus two call
+sites).
 A dry run confirms it, and the two directions read differently:
 
     patch -p1 --dry-run    -d <pkg> < <patch>   # "Reversed (or previously applied) patch detected!" = applied
@@ -142,7 +139,7 @@ out with the name the worker was actually hired under.
 
     grep -c '<name>: <imperative subject>' /home/tinoy/.pi/agent/npm/node_modules/pi-subagents/agents/worker.md
 
-`1` = applied. `pre-patch/worker.md.0.68.0` is the packaged copy for rollback.
+`1` = applied. `pre-patch/worker.md.0.90.0` is the packaged copy for rollback.
 
 ## If a package update moves the code
 
@@ -183,7 +180,7 @@ npm overwrites the package directory, so the patch has to be re-applied:
 
     patch -p1 -d /home/tinoy/.pi/agent/npm/node_modules/pi-subagents < /home/tinoy/.pi/agent/patches/pi-subagents/resume-label-forward.patch
 
-`pre-patch/rpc.js.0.71.0` and `pre-patch/subagent-executor.js.0.71.0` are byte-identical
+`pre-patch/rpc.js.0.90.0` and `pre-patch/subagent-executor.js.0.90.0` are byte-identical
 copies of the two targets as packaged in the installed version (`pre-patch/rpc.ts.0.68.0`
 and `pre-patch/subagent-executor.ts.0.68.0` cover the older `.ts` layout). The hunks sit far
 from the display-name

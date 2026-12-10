@@ -195,16 +195,15 @@
 +}
 --- a/src/runs/foreground/execution.js
 +++ b/src/runs/foreground/execution.js
-@@ -9,8 +9,8 @@
- import { ensureArtifactsDir, formatOutputArtifactContent, getArtifactPaths, writeArtifact, writeMetadata, } from "../../shared/artifacts.js";
+@@ -7,7 +7,7 @@
  import { createChildTranscriptWriter } from "../../shared/child-transcript.js";
+ import { extractReportedProgress } from "../../shared/reported-progress.js";
  import { DEFAULT_MAX_OUTPUT, INTERCOM_DETACH_REQUEST_EVENT, INTERCOM_DETACH_RESPONSE_EVENT, truncateOutput, } from "../../shared/types.js";
 -import { DEFAULT_CONTROL_CONFIG, buildControlEvent, claimControlNotification, deriveActivityState, shouldEmitOpenToolAttention, shouldNotifyControlEvent, } from "../shared/subagent-control.js";
 +import { DEFAULT_CONTROL_CONFIG, buildControlEvent, claimControlNotification, deriveActivityState, shouldEmitOpenToolAttention, shouldNotifyControlEvent, PAUSE_SUPPRESSION_REASON, formatPauseSuppressionMessage, takePauseSuppressedControlEvents, } from "../shared/subagent-control.js";
- import { getFinalOutput, findLatestSessionFile, detectSubagentError, hasEmptyTerminalAssistantResponse, formatEmptyTerminalAssistantResponseError, extractToolArgsPreview, assistantMessageError, extractTextFromContent, MAX_STREAMED_RECENT_TOOLS, boundStreamedRecentTools, boundStreamedRecentOutput, boundStreamedToolCalls, } from "../../shared/utils.js";
+ import { getFinalOutput, findLatestSessionFile, detectSubagentError, hasEmptyTerminalAssistantResponse, formatEmptyTerminalAssistantResponseError, getTerminalAssistantStopReason, TRUNCATED_RESPONSE_ERROR, extractToolArgsPreview, assistantMessageError, extractTextFromContent, MAX_STREAMED_RECENT_TOOLS, boundStreamedRecentTools, boundStreamedRecentOutput, boundStreamedToolCalls, } from "../../shared/utils.js";
  import { resolveSkillsWithFallback } from "../../agents/skills.js";
  import { createPartialOutputTracker, formatPartialOutput } from "../shared/partial-output.js";
- import { effectiveToolTimeoutMs, formatToolTimeoutMessage, resolveToolTimeoutMs, toolTimeoutCallKey, toolTimeoutFromEnv } from "../shared/tool-timeout.js";
 @@ -377,6 +377,22 @@
          pendingControlEvents.push(event);
          options.onControlEvent?.(event);
