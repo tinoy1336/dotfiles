@@ -123,10 +123,14 @@ Two systemd user units, in `~/.config/systemd/user/`:
 
 - `pi-patch-apply.path` — watches `~/.pi/agent/npm/node_modules`, each scope directory
   whose packages carry a patch, and every one of those package directories
-  (`PathModified`): `@juicesharp`, `@juicesharp/rpiv-todo`, `pi-subagents` and
-  `context-mode`. npm rewriting
+  (`PathModified`): `@juicesharp`, `@juicesharp/rpiv-todo`, `pi-subagents`,
+  `context-mode` and `context-mode/pi`. npm rewriting
   a package changes those
-  directory mtimes, which fires the service. The list has to name every package directory
+  directory mtimes, which fires the service. A `PathModified` watch fires on the direct
+  children of the path it names and on nothing below them, so every directory that holds a
+  patched file needs a line of its own: a file rewritten one level down in a subdirectory
+  of the package fires nothing at any ancestor, which is why the `context-mode` entry names
+  its `pi/` subdirectory alongside the package directory. The list has to name every package directory
   in `managed-patches.conf`: a patched package whose directory is not watched is rewritten
   with nothing to fire the service, and is restored only by a hand run of
   `apply-patches.sh`. `selftest.sh` cross-checks the two — it reads the package directories
