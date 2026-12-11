@@ -48,16 +48,18 @@ hl.config({
         force_zero_scaling = true,
     },
     cursor = {
-        -- Touch input and tablet mode both hide the pointer, which is the whole
-        -- point on a convertible. It returns on the next real pointer motion;
-        -- in tablet mode the internal touchpad is suspended, so a switch state
-        -- left stuck by a spurious edge keeps it hidden until a hinge cycle
-        -- brings the touchpad back.
+        -- A touch or tablet mode hides the pointer and the next pointer motion
+        -- brings it back. In tablet mode the internal touchpad is suspended, so
+        -- a switch state left stuck by a spurious edge keeps it hidden until a
+        -- hinge cycle or an external mouse provides motion.
         hide_on_touch = true,
         hide_on_tablet = true,
         hide_on_key_press = false,
         inactive_timeout = 0,
-        no_hardware_cursors = false
+        -- Software cursors: with the hardware cursor plane the pointer can stop
+        -- being drawn after a stretch of idle on this GPU, which reads as a
+        -- cursor that vanishes on its own.
+        no_hardware_cursors = true
     },
     general = {
         gaps_out = 10,
