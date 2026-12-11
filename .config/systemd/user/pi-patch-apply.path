@@ -15,6 +15,7 @@ PathModified=/home/tinoy/.pi/agent/npm/node_modules/@juicesharp
 PathModified=/home/tinoy/.pi/agent/npm/node_modules/@juicesharp/rpiv-todo
 PathModified=/home/tinoy/.pi/agent/npm/node_modules/pi-subagents
 PathModified=/home/tinoy/.pi/agent/npm/node_modules/context-mode
+PathModified=/home/tinoy/.pi/agent/npm/node_modules/context-mode/pi
 Unit=pi-patch-apply.service
 
 [Install]
