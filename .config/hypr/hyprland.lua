@@ -48,12 +48,13 @@ hl.config({
         force_zero_scaling = true,
     },
     cursor = {
-        -- Hyprland 0.56 defaults this to true, but this machine is a touchscreen
-        -- convertible: folded into tablet mode the touchpad is suspended, only
-        -- pointer motion would clear the flag, and the pointer would stay hidden
-        -- for the whole session. Pinned here; the greeter compositor matches.
-        hide_on_touch = false,
-        hide_on_tablet = false,
+        -- Touch input and tablet mode both hide the pointer, which is the whole
+        -- point on a convertible. It returns on the next real pointer motion;
+        -- in tablet mode the internal touchpad is suspended, so a switch state
+        -- left stuck by a spurious edge keeps it hidden until a hinge cycle
+        -- brings the touchpad back.
+        hide_on_touch = true,
+        hide_on_tablet = true,
         hide_on_key_press = false,
         inactive_timeout = 0,
         no_hardware_cursors = false
