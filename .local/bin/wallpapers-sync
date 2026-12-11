@@ -4,13 +4,25 @@
 # ch.proton.drive/drive-sdk-cli) — no background daemon involved.
 #
 # Usage:
-#   wallpapers-sync pull [--apply]   Cloud -> local (cloud is source of truth;
-#                                    merges dirs, replaces changed files,
-#                                    flattens the nested Wallpapers/ dir).
+#   wallpapers-sync pull [--apply]   Cloud -> local. Compares the remote
+#                                    listing (bytes + SHA-1) against the local
+#                                    tree and downloads only files that are
+#                                    missing or whose content differs, so an
+#                                    unchanged tree transfers nothing.
 #                                    --apply sets a random wallpaper after.
-#   wallpapers-sync push             Local -> cloud. Uploads new/changed files
-#                                    (same content auto-skipped). Never deletes
-#                                    remote files — deletions don't propagate.
+#                                    Local files with no cloud counterpart are
+#                                    offered for deletion one at a time (y/N).
+#   wallpapers-sync                  Both directions in ONE pass: one cloud
+#                                    listing, one local scan, then the files
+#                                    that differ are downloaded and uploaded.
+#                                    Local content wins where both sides differ.
+#                                    No strays prompt in this mode.
+#   wallpapers-sync push             Local -> cloud. Uploads only files absent
+#                                    remotely or whose SHA-1 differs. Cloud
+#                                    files with no local counterpart are
+#                                    offered for trashing one at a time (y/N).
+#                                    Never deletes remote files itself —
+#                                    deletions don't propagate.
 #   wallpapers-sync apply            Set a random wallpaper from ~/wallpapers
 #                                    (awww fade) + sync it to the greeter.
 #   wallpapers-sync apply-greeter    Apply the greeter's synced wallpaper (the
@@ -39,27 +51,250 @@ wait_for_network() {
     die "proton-drive CLI unavailable or not authenticated (login keyring session missing?)"
 }
 
-pull() {
-    mkdir -p "$dest"
-    wait_for_network
-    log "Pulling $remote -> $dest ..."
-    proton-drive filesystem download -d merge -f remove "$remote" "$dest" || die "download failed"
-    if [ -d "$dest/Wallpapers" ]; then
-        find "$dest/Wallpapers" -mindepth 1 -maxdepth 1 -exec mv -t "$dest" {} +
-        rmdir "$dest/Wallpapers" 2>/dev/null || true
+# Run a command while a spinner reports what it is doing and for how long. The
+# command's output is held aside and replayed afterwards, so a listing captured
+# by the caller still arrives intact. The spinner goes to stderr, keeping it out
+# of captured output, and nothing is drawn when stderr is not a terminal.
+spin() { # $1 = label, rest = command
+    local label="$1" out rc pid ticks=0 frame
+    local -a frames=(⠋ ⠙ ⠹ ⠸ ⠼ ⠴ ⠦ ⠧ ⠇ ⠏)
+    shift
+    out="$(mktemp)" || die "cannot create a temporary file"
+    "$@" >"$out" 2>&1 &
+    pid=$!
+    if [ -t 2 ]; then
+        while kill -0 "$pid" 2>/dev/null; do
+            frame="${frames[$((ticks % 10))]}"
+            printf '\r\033[2K%s %s … %ds' "$frame" "$label" "$((ticks / 5))" >&2
+            sleep 0.2
+            ticks=$((ticks + 1))
+        done
+        printf '\r\033[2K' >&2
     fi
-    log "Pull complete."
+    wait "$pid"
+    rc=$?
+    if [ "$rc" -eq 0 ]; then cat "$out"; else cat "$out" >&2; fi
+    rm -f "$out"
+    return "$rc"
 }
 
-push() {
-    shopt -s nullglob
-    local files=("$dest"/*)
-    shopt -u nullglob
-    [ ${#files[@]} -eq 0 ] && die "nothing in $dest to push"
+# Emit "sha1<TAB>bytes<TAB>name" for every file under $1, recursing into
+# subfolders. One listing call per directory; the digest is the content
+# identity that lets both directions skip unchanged files.
+remote_index() {
+    local path json kind sha size name
+    local -a queue=("$1")
+    while [ ${#queue[@]} -gt 0 ]; do
+        path="${queue[0]}"
+        queue=("${queue[@]:1}")
+        if ! json="$(spin "listing ${path##*/}" proton-drive filesystem list -j "$path")"; then
+            return 1
+        fi
+        printf '%s' "$json" | jq -e 'type == "array"' >/dev/null 2>&1 || return 1
+        while IFS=$'\t' read -r kind sha size name; do
+            [ -n "$kind" ] || continue
+            if [ "$kind" = "D" ]; then
+                queue+=("$path/$name")
+            else
+                printf '%s\t%s\t%s\n' "$sha" "$size" "$name"
+            fi
+        done < <(printf '%s' "$json" | jq -r '.[] | if .type == "folder"
+            then ["D", "-", "0", (.name.value // "")]
+            else ["F", (.activeRevision.claimedDigests.sha1 // "-"),
+                  ((.activeRevision.claimedSize // .totalStorageSize) | tostring),
+                  (.name.value // "")]
+            end | @tsv')
+    done
+}
+
+sha1_of() { sha1sum "$1" 2>/dev/null | cut -d' ' -f1; }
+
+# Binary byte count, one decimal: 95.3 MiB, 1023 B.
+human_bytes() {
+    local b="${1:-0}"
+    if [ "$b" -ge 1073741824 ]; then
+        printf '%d.%d GiB' "$((b / 1073741824))" "$(( (b % 1073741824) * 10 / 1073741824 ))"
+    elif [ "$b" -ge 1048576 ]; then
+        printf '%d.%d MiB' "$((b / 1048576))" "$(( (b % 1048576) * 10 / 1048576 ))"
+    elif [ "$b" -ge 1024 ]; then
+        printf '%d.%d KiB' "$((b / 1024))" "$(( (b % 1024) * 10 / 1024 ))"
+    else
+        printf '%d B' "$b"
+    fi
+}
+
+# Ask a yes/no question on the terminal. Returns 1 when there is no terminal to
+# ask on, so a timer or an agent run can never block waiting for an answer.
+prompt_yes() {
+    local ans=""
+    [ -t 0 ] || return 1
+    printf 'wallpapers-sync: %s [y/N] ' "$1" >&2
+    read -r ans || ans=""
+    case "$ans" in
+        [yY] | [yY][eE][sS]) return 0 ;;
+        *) return 1 ;;
+    esac
+}
+
+# Files present on one side only. Sync never deletes by itself, so each stray is
+# offered for removal one at a time: local ones are deleted, cloud ones are
+# trashed (recoverable). Without a terminal the list is printed and nothing is
+# touched.
+handle_strays() { # $1 = side (local|cloud), rest = names
+    local side="$1" noun n removed=0 shown=0
+    shift
+    [ $# -gt 0 ] || return 0
+    if [ "$side" = local ]; then noun="local file"; else noun="cloud file"; fi
+
+    if ! [ -t 0 ]; then
+        printf 'wallpapers-sync: %d %s(s) with no counterpart — left untouched (no terminal, nothing removed):\n' \
+            "$#" "$noun" >&2
+        for n in "$@"; do
+            shown=$((shown + 1))
+            [ "$shown" -le 10 ] && printf 'wallpapers-sync:   %s\n' "$n" >&2
+        done
+        [ "$#" -gt 10 ] && printf 'wallpapers-sync:   ... and %d more\n' "$(( $# - 10 ))" >&2
+        return 0
+    fi
+
+    printf 'wallpapers-sync: %d %s(s) with no counterpart:\n' "$#" "$noun" >&2
+    for n in "$@"; do
+        if [ "$side" = local ]; then
+            if prompt_yes "Delete local $n?"; then
+                if rm -f -- "$dest/$n"; then
+                    removed=$((removed + 1))
+                    log "Deleted local: $n"
+                fi
+            fi
+        else
+            if prompt_yes "Trash the cloud copy of $n?"; then
+                if proton-drive filesystem trash "$remote/$n" >/dev/null 2>&1; then
+                    removed=$((removed + 1))
+                    log "Trashed cloud: $n"
+                else
+                    printf 'wallpapers-sync: could not trash %s\n' "$n" >&2
+                fi
+            fi
+        fi
+    done
+    [ "$removed" -gt 0 ] && log "Removed $removed of $# $noun(s)."
+    return 0
+}
+
+# Remote index: name -> SHA-1, byte size. One listing call per directory.
+declare -A R_SHA=() R_SIZE=() L_SIZE=() L_SHA=()
+
+load_remote() {
+    local index sha size name
+    if ! index="$(remote_index "$remote")"; then die "cannot list $remote"; fi
+    while IFS=$'\t' read -r sha size name; do
+        [ -n "$name" ] || continue
+        R_SHA["$name"]="$sha"
+        R_SIZE["$name"]="$size"
+    done <<< "$index"
+}
+
+load_local() {
+    local f
+    for f in "$dest"/*; do
+        [ -f "$f" ] || continue
+        L_SIZE["$(basename "$f")"]="$(stat -c%s "$f" 2>/dev/null || echo 0)"
+    done
+}
+
+# SHA-1 of a local file, hashed at most once per run. Sets REPLY.
+file_sha() {
+    local name="$1"
+    [ -n "${L_SHA[$name]:-}" ] || L_SHA["$name"]="$(sha1_of "$dest/$name")"
+    REPLY="${L_SHA[$name]}"
+}
+
+# One reconciliation pass over both sides. $1 picks which side wins a file that
+# exists on both with different content, and what happens to a file that exists
+# on one side only:
+#   pull  cloud wins; local extras offered for deletion
+#   push  local wins; cloud extras offered for trashing
+#   sync  local wins; extras are transferred to the side that lacks them
+# Sizes settle the cheap cases and a hash is computed only when the sizes match,
+# so an unchanged tree costs one listing plus stat on each local file.
+reconcile() {
+    local mode="$1" name t_start=$SECONDS tty=0 hashed=0
+    mkdir -p "$dest"
+    [ -t 1 ] && tty=1
+    if [ "$tty" = 1 ]; then log "→ Checking $(basename "$dest") against $remote …"; fi
     wait_for_network
-    log "Pushing $dest -> $remote ..."
-    proton-drive filesystem upload -d merge -f replace "${files[@]}" "$remote" || die "upload failed"
-    log "Push complete."
+    load_remote
+    [ "$tty" = 1 ] && log "  cloud index: ${#R_SIZE[@]} file(s)"
+    load_local
+    [ "$tty" = 1 ] && log "  local tree: ${#L_SIZE[@]} file(s)"
+    if [ "$mode" = push ] && [ ${#L_SIZE[@]} -eq 0 ]; then die "nothing in $dest to push"; fi
+
+    local -a download=() upload=() stray_local=() stray_cloud=()
+    for name in "${!R_SIZE[@]}"; do
+        if [ -z "${L_SIZE[$name]+set}" ]; then
+            # On the cloud only: new there, or deleted here.
+            if [ "$mode" = push ]; then stray_cloud+=("$name"); else download+=("$name"); fi
+            continue
+        fi
+        if [ "${L_SIZE[$name]}" = "${R_SIZE[$name]}" ]; then
+            hashed=$((hashed + 1))
+            [ "$tty" = 1 ] && printf '\r\033[2K  comparing content: %d file(s) …' "$hashed" >&2
+            file_sha "$name"
+            [ "$REPLY" = "${R_SHA[$name]}" ] && continue
+        fi
+        if [ "$mode" = pull ]; then download+=("$name"); else upload+=("$name"); fi
+    done
+    for name in "${!L_SIZE[@]}"; do
+        [ -n "${R_SIZE[$name]+set}" ] && continue
+        # Local only: new here, or deleted on the cloud.
+        if [ "$mode" = pull ]; then stray_local+=("$name"); else upload+=("$name"); fi
+    done
+
+    handle_strays local "${stray_local[@]}"
+    handle_strays cloud "${stray_cloud[@]}"
+
+    local -a paths=() files=()
+    local dl_bytes=0 up_bytes=0 elapsed
+    [ "$tty" = 1 ] && [ "$hashed" -gt 0 ] && printf '\r\033[2K  compared %d file(s) by content\n' "$hashed" >&2
+    for name in "${download[@]}"; do
+        paths+=("$remote/$name")
+        dl_bytes=$((dl_bytes + ${R_SIZE[$name]:-0}))
+    done
+    for name in "${upload[@]}"; do
+        files+=("$dest/$name")
+        up_bytes=$((up_bytes + ${L_SIZE[$name]:-0}))
+    done
+
+    if [ ${#paths[@]} -eq 0 ] && [ ${#files[@]} -eq 0 ]; then
+        log "Up to date: ${#R_SIZE[@]} cloud and ${#L_SIZE[@]} local file(s) agree, nothing transferred."
+        return 0
+    fi
+
+    if [ ${#paths[@]} -gt 0 ]; then
+        if [ "$tty" = 1 ]; then
+            log "→ Downloading ${#paths[@]} file(s), $(human_bytes "$dl_bytes")"
+        else
+            log "Downloading ${#paths[@]} file(s), $(human_bytes "$dl_bytes") ..."
+        fi
+        proton-drive filesystem download -f remove "${paths[@]}" "$dest" || die "download failed"
+        # Leftover nested dir from the older pull layout.
+        if [ -d "$dest/Wallpapers" ]; then
+            find "$dest/Wallpapers" -mindepth 1 -maxdepth 1 -exec mv -t "$dest" {} +
+            rmdir "$dest/Wallpapers" 2>/dev/null || true
+        fi
+    fi
+
+    if [ ${#files[@]} -gt 0 ]; then
+        if [ "$tty" = 1 ]; then
+            log "→ Uploading ${#files[@]} file(s), $(human_bytes "$up_bytes")"
+        else
+            log "Uploading ${#files[@]} file(s), $(human_bytes "$up_bytes") ..."
+        fi
+        proton-drive filesystem upload -f replace -t "${files[@]}" "$remote" || die "upload failed"
+    fi
+
+    elapsed=$((SECONDS - t_start))
+    log "Done: ${#paths[@]} downloaded ($(human_bytes "$dl_bytes")), ${#files[@]} uploaded ($(human_bytes "$up_bytes")) in ${elapsed}s."
 }
 
 # Core apply: awww-fade a specific image, retrying until the daemon accepts.
@@ -148,9 +383,18 @@ apply_greeter() {
 }
 
 case "${1:-}" in
-    pull)  shift; pull; [ "${1:-}" = "--apply" ] && apply ;;
-    push)  push ;;
+    "")    reconcile sync ;;
+    pull)
+        shift
+        # A plain pull must exit 0; a failing "test && apply" tail used to make
+        # every successful pull report failure to its caller.
+        case "${1:-}" in
+            --apply) reconcile pull; apply ;;
+            *)       reconcile pull ;;
+        esac
+        ;;
+    push)  reconcile push ;;
     apply) apply ;;
     apply-greeter) apply_greeter ;;
-    *)     die "usage: wallpapers-sync {pull [--apply]|push|apply|apply-greeter}" ;;
+    *)     die "usage: wallpapers-sync [pull [--apply]|push|apply|apply-greeter] (no argument = sync both ways)" ;;
 esac
