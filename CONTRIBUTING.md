@@ -104,6 +104,16 @@ it: `.config/htop/htoprc` carries a person's columns, meters and hide rules abov
 its sort keys, so it is tracked, and TLPUI's `tlpui.cfg` carries a window
 position, a last category and two sizes, so it is not.
 
+Durable configuration stays tracked even when it shares a directory with churn,
+and a file is ignored for churning rather than for standing beside a file that
+does not. One file can hold both halves: `.pi/agent/settings.json` is a person's
+default model, package list, theme and agent overrides, including the tool
+allowlist a spawned worker runs under, and pi rewrites four bookkeeping keys into
+it. pi reads one settings file per scope — the agent directory's and, when
+working inside a project, that project's — with no include, no second file name
+and no settings directory, so the halves cannot be split and the whole file is
+tracked with those keys arriving in occasional diffs.
+
 `/backups/` is hidden by the root `/*` rule and must stay that way. It holds
 repository history whose contents were deliberately removed from the tracked
 set, so a `!/backups/` line publishes them in the next commit.
@@ -260,8 +270,10 @@ happen; the two are never folded together.
   next stage.
 - **A runtime-written file is ignored, and its classification matches what it
   holds.** A file a program rewrites stays out unless the content is mostly a
-  person's choice, and whichever way it goes the reason is recorded beside the
-  line rather than left to the next reader.
+  person's choice, and the choice half is tracked even when the same file also
+  carries bookkeeping, because pi merges no second settings file over a
+  machine-wide one. Whichever way it goes the reason is recorded beside the line
+  rather than left to the next reader.
 - **Nothing from the boundary list is tracked,** whether by `add -f`, a widened
   negation or a copy placed in one of those directories.
 - **A rendered file, its template and its record move together,** and the pinned

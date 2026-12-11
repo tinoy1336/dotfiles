@@ -178,12 +178,22 @@ One more rule decides a whole class of file. **A setting a person chooses is
 tracked, and a file a running program rewrites is not.** What a writer leaves
 behind — the version it last ran, an association block it regenerated, the page
 it was left on — is nobody's choice, so it does not belong in a diff, and a
-restore that carried it would install a moment as though it were intent. The
-test is what the file mostly holds: predominantly a moment, such as window
+restore that carried it would install a moment as though it were intent. the test is what the file mostly holds: predominantly a moment, such as window
 geometry or a last-selected tab, and it is ignored; predominantly a choice, and
-it stays tracked even though the program writes it. There is no path in the
-repository where a person's value lives and the program's bookkeeping does not,
-so the classification is per file rather than per program.
+it stays tracked even though the program writes it.
+
+Durable configuration is tracked even when it shares a directory with churn, and
+a file is ignored for churning rather than for standing beside a file that does
+not. The classification is per file rather than per program, and one file holds
+both halves: `.pi/agent/settings.json` carries the default model, the package
+list, the theme and the agent overrides that decide which tools a spawned worker
+may run, while pi rewrites four bookkeeping keys in it — the version it last ran,
+the extension versions it introduced, an intro flag and its notice preferences.
+pi reads one settings file per scope, with no include and no settings directory
+that could take the choice half on its own, so the whole file is tracked and
+those keys ride along in occasional diffs. A file that is mostly bookkeeping —
+the shell's generated rule fragments, the canon store — stays ignored, and
+churning is the only reason that justifies ignoring a file.
 
 Such a file is ignored as well as untracked. An untracked path here is a path
 `git clean` can remove, and the work tree is the running home directory.
@@ -208,7 +218,7 @@ directory, named by `core.excludesFile`. It holds one entry,
 | `.config/gtk-3.0/`, `.config/gtk-4.0/` | GTK theming, window-decoration assets, and the rendered palette each `gtk.css` imports |
 | `.config/` (single files) | terminal, launcher, audio, file-dialog, htop, yad, portal and desktop-entry config, the XDG user directories, and `.config/environment.d/` |
 | `.local/bin/` | the wrapper, `host-apply`, `cli-keys`, `inject`, `auto-rotate`, `wallpapers-sync`, `hypr-dpms`, `shell-mem-probe`, `reload-bluetooth`, `fix-asus-kbd`, `touch-recover`, the sudo shim and the pi wrapper scripts. The promptd clients and the three `tinshell-*` links into the shell's tree are ignored: that tree's `setup.sh` recreates them |
-| `.pi/` | the pi configuration: the provider table, the locally authored extensions, the skills, the package patch set with its applier and self test, the test rigs, and the rendered theme. `agent/settings.json` is not here: the tool rewrites it as it works, so a restore starts the tool on its shipped defaults |
+| `.pi/` | the pi configuration: the provider table, `agent/settings.json` with the default model, the package list, the theme and the agent overrides, the locally authored extensions, the skills, the package patch set with its applier and self test, the test rigs, and the rendered theme. The four bookkeeping keys pi rewrites into `agent/settings.json` ride along in occasional diffs, because pi reads one settings file per scope and offers no include to put them elsewhere |
 | `.local/pi/foreman/` | two protocol documents for a supervised pi run |
 | shell and identity | `.zshrc`, `.zshenv`, `.bashrc`, `.bash_profile`, `.bash_logout`, `.gitconfig`, `.tmux.conf`, `.gtkrc-2.0` |
 | `.github/` | the CI workflow and the eight scripts it runs |
@@ -218,8 +228,7 @@ directory, named by `core.excludesFile`. It holds one entry,
 Credential stores and key material — `~/.npmrc`, `~/.config/gh/`, the keyrings,
 the pass-cli vault's local key store, `~/.local/share/cli-keys/`; pi state
 under `~/.pi/` beyond the narrow config paths above, which excludes `auth.json`,
-the sessions, the npm package tree, the canon store, `.pi/agent/settings.json`
-and the tariff table;
+the sessions, the npm package tree, the canon store and the tariff table;
 machine state under `~/.local/state/` and `~/.local/share/`; caches, shell
 history, browser profiles; and the shell's own project tree, a separate
 repository, whose unit files and promptd clients are installed by its `setup.sh`.
@@ -371,7 +380,7 @@ checkout and a gate can compare it.
 | KDE and Plasma | `.config/colourway/kdeglobals.colours.template.ts` | `.config/colourway/kdeglobals.colours.ini`, merged by hand |
 | the chat client | `.config/vesktop/settings/quickCss.template.ts` | `.config/vesktop/settings/quickCss.css`, watched by the client |
 | the music player | `.config/YouTube Music/themes/house.template.ts` | `.config/YouTube Music/themes/house.css`, added to the player's theme list by hand |
-| pi | `.pi/agent/themes/house.template.ts` | `.pi/agent/themes/house.json`, selected by `.pi/agent/settings.json`, which the tool rewrites and the tracked set does not carry, so a restore installs the theme without selecting it |
+| pi | `.pi/agent/themes/house.template.ts` | `.pi/agent/themes/house.json`, selected by the `theme` key in `.pi/agent/settings.json`, which the tracked set carries |
 | the boot menu | `.config/hosts/HOSTNAME/root/boot/grub/themes/house/theme.template.ts` | `.config/hosts/HOSTNAME/root/boot/grub/themes/house/theme.txt`, installed by `host-apply` and read by `grub-mkconfig`. Its template sits beside it and is never installed, so a palette bump leaves the menu stale until it is rendered again |
 
 Generation is only the first fact about a carrier. The second is whether the

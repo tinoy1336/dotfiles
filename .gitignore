@@ -407,11 +407,16 @@ __pycache__/
 !/.pi/settings.json
 !/.pi/agent/
 /.pi/agent/*
-# the tool rewrites this file as it works — the changelog version it last ran,
-# the extension versions it has already introduced, the notices it has shown —
-# so it is the class section 3b keeps out: a write lands carrying values nobody
-# chose. The model table beside it is a person's list and stays tracked
-/.pi/agent/settings.json
+# this file is a person's configuration — the default model, the package list,
+# the theme, and the agent overrides that decide which tools a spawned worker
+# may run — and pi rewrites four bookkeeping keys in it as it works: the
+# changelog version it last ran, the extension versions it has introduced, the
+# intro flag and its notice preferences. pi reads one settings file per scope,
+# with no include, no second file name and no settings directory that could put
+# the two halves in different files, so the durable half is tracked here and
+# those keys ride along in occasional diffs rather than the durable half dying
+# at the next restore. The model table beside it is a person's list as well
+!/.pi/agent/settings.json
 !/.pi/agent/models.json
 # a search-provider key, the agent's auth store, machine trust, crash logs, the
 # generated model catalogue and the glyph dataset a package install writes
