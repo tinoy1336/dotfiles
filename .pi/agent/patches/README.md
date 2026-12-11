@@ -89,7 +89,7 @@ A patch that cannot apply against a settled tree is never forced:
 |---|---|
 | `apply-patches.sh` | the applier |
 | `managed-patches.conf` | which patches to keep applied, and their marker specs |
-| `selftest.sh` | self-test: a moved target must fail safely, and every entry the manifest registers for the mirrored packages (`@juicesharp/rpiv-todo`, `pi-subagents`, `context-mode`) must patch a pristine mirror to the installed bytes (the mirror's manifest is built from `managed-patches.conf`, the mirror is seeded from the installed version's pre-patch copies, a missing seed stops the test and names the version, and a guard fails when a registered entry is not mirrored); and every package directory the manifest names must appear in the watch list the user manager reports for `pi-patch-apply.path` (`systemctl --user show pi-patch-apply.path -p Paths`), so a package registered without a watch entry fails here and names the package instead of being rewritten unpatched |
+| `selftest.sh` | self-test: a moved target must fail safely, and every entry the manifest registers for the mirrored packages (`@juicesharp/rpiv-todo`, `pi-subagents`, `context-mode`) must patch a pristine mirror to the installed bytes (the mirror's manifest is built from `managed-patches.conf`, the mirror is seeded from the installed version's pre-patch copies, a missing seed stops the test and names the version, and a guard fails when a registered entry is not mirrored); every package directory the manifest names must appear in the watch list the user manager reports for `pi-patch-apply.path` (`systemctl --user show pi-patch-apply.path -p Paths`), so a package registered without a watch entry fails here and names the package instead of being rewritten unpatched; and every directory that holds a file a registered patch targets must appear in that same list, resolved from the patch's `+++ b/` headers rather than from the table above, so a nested target whose directory is unwatched fails here and names the directory and the entries it serves, a target that cannot be resolved fails as unverifiable instead of passing quietly, and a watch list that cannot be read fails rather than skipping the assertion |
 | `verify-deepseek-cost.mjs` | installed-bytes check for `@tinoy/pi-deepseek-cost`, kept after its patch retired: loads the installed module in place through jiti (node's type stripping refuses a real path under `node_modules`) and asserts the label shapes and the dropped-zero boundaries against fixed instants. Exit 0 = every case matched |
 | `apply.log` | append-only record of every run, with dry-run output on failure (trimmed to the last 1000 lines past 2000) |
 | `FAILED` | present only while the last run had a failure |
@@ -102,7 +102,9 @@ A patch that cannot apply against a settled tree is never forced:
 `PI_PATCH_NO_NOTIFY=1` silences notifications, `PI_PATCH_RETRY_WINDOW`,
 `PI_PATCH_RETRY_ATTEMPTS` and `PI_PATCH_RETRY_WAIT` retune the install-in-flight retry (a
 window of 0 turns it off, which is how `selftest.sh` keeps a deliberate failure immediate).
-`selftest.sh` uses those to keep its run out of the real records.
+`selftest.sh` uses those to keep its run out of the real records. `PI_PATCH_WATCH_UNIT`
+points its watch check at another unit, which is how the check is exercised against a
+scratch watch list without editing the live unit.
 
 ### Rollback
 
@@ -122,24 +124,29 @@ entry (or none of them) from their pre-patch copies, then run the applier once t
 Two systemd user units, in `~/.config/systemd/user/`:
 
 - `pi-patch-apply.path` — watches `~/.pi/agent/npm/node_modules`, each scope directory
-  whose packages carry a patch, and every one of those package directories
-  (`PathModified`): `@juicesharp`, `@juicesharp/rpiv-todo`, `pi-subagents`,
-  `context-mode` and `context-mode/pi`. npm rewriting
-  a package changes those
-  directory mtimes, which fires the service. A `PathModified` watch fires on the direct
+  whose packages carry a patch, and the containing directory of every file a patch names
+  (`PathModified`): `node_modules`, `@juicesharp`, `@juicesharp/rpiv-todo`, `pi-subagents`,
+  `context-mode`, `context-mode/pi`, and the six `pi-subagents` subdirectories its patches
+  target (`agents`, `src/extension`, `src/runs/foreground`, `src/runs/background`,
+  `src/runs/shared`, `src/tui`). npm rewriting a package changes the mtime of that
+  directory, which fires the service. A `PathModified` watch fires on the direct
   children of the path it names and on nothing below them, so every directory that holds a
   patched file needs a line of its own: a file rewritten one level down in a subdirectory
   of the package fires nothing at any ancestor, which is why the `context-mode` entry names
-  its `pi/` subdirectory alongside the package directory. The list has to name every package directory
-  in `managed-patches.conf`: a patched package whose directory is not watched is rewritten
-  with nothing to fire the service, and is restored only by a hand run of
-  `apply-patches.sh`. `selftest.sh` cross-checks the two — it reads the package directories
-  out of the manifest and the watch list out of the running unit
-  (`systemctl --user show pi-patch-apply.path -p Paths`), so it fails and names the package
-  when the two disagree. Registering a patch is therefore two edits in one change: the
-  manifest line, and a `PathModified=` line for that package's directory in the unit,
-  followed by `systemctl --user daemon-reload` and a run of `selftest.sh`. Retiring a patch
-  is the same two edits in reverse. The scope
+  its `pi/` subdirectory alongside the package directory and why the `pi-subagents` patch
+  targets each carry their own line. The list has to name every package directory in
+  `managed-patches.conf` AND every directory holding a target file: a patched file whose
+  directory is not watched is rewritten with nothing to fire the service, and is restored
+  only by a hand run of `apply-patches.sh`. `selftest.sh` cross-checks both — it reads the
+  package directories and the patch targets out of the manifest and the patch headers, and
+  the watch list out of the running unit (`systemctl --user show pi-patch-apply.path -p
+  Paths`), so it fails and names the package or the directory when the two disagree.
+  Registering a patch is therefore two edits in one change: the manifest line, and a
+  `PathModified=` line for the containing directory of every file the patch names (the
+  package directory itself covers only the files directly inside it), followed by
+  `systemctl --user daemon-reload` and `systemctl --user restart pi-patch-apply.path` — a
+  reload rewrites the definition but does not re-arm a path unit that is already running —
+  then a run of `selftest.sh`. Retiring a patch is the same two edits in reverse. The scope
   directories do not cover a package: a watch on the parent sees the package directory be
   created or replaced, not the file writes npm makes inside it.
 - `pi-patch-apply.service` — `Type=oneshot`, `ExecStart=apply-patches.sh`,

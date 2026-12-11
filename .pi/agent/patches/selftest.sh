@@ -19,6 +19,13 @@
 #   registered in the manifest with no watch entry on its directory is rewritten by npm
 #   with nothing to fire the applier, so it lands unpatched and no other check here sees
 #   it; this one fails and names the package.
+# Scenario 4 (per-file trigger coverage): a PathModified watch reports the direct children
+#   of the path it names and nothing below them, so a package-directory watch misses a patch
+#   that targets a file in a subdirectory: an install that rewrites only that file changes no
+#   watched directory and fires nothing. Every patched file's containing directory must be
+#   watched, resolved from the patch headers the applier itself reads. A target that cannot
+#   be resolved fails here as unverifiable, and a watch list that cannot be read fails rather
+#   than skipping the assertion.
 #
 # The test writes its own log and failure record into a temporary directory, so the
 # real apply.log and FAILED are untouched, and package files outside the temporary
@@ -32,6 +39,11 @@ TODO_PKG="$NPM/@juicesharp/rpiv-todo"
 SUB_PKG="$NPM/pi-subagents"
 CONTEXT_PKG="$NPM/context-mode"
 FIXTURES="$ROOT"
+# The unit whose registered watches are checked. It is overridable so this check can be
+# exercised against a scratch unit: what it reads is the running manager's registration,
+# never the unit file, and a scratch unit is the only way to see it fail on a watch list
+# that the live unit no longer has.
+WATCH_UNIT="${PI_PATCH_WATCH_UNIT:-pi-patch-apply.path}"
 
 # The mirror is seeded from the per-version pre-patch copies — the bytes the installed
 # package had before its patches were applied — so the versions are read from the packages
@@ -222,13 +234,13 @@ done
 # because that is what really fires the applier — a unit file edited without a reload
 # changes what the file says, not what the manager watches.
 watch_paths() { # the PathModified entries systemd reports for the trigger
-	timeout 15 systemctl --user show pi-patch-apply.path -p Paths 2>/dev/null |
+	timeout 15 systemctl --user show "$WATCH_UNIT" -p Paths 2>/dev/null |
 		awk '/^Paths=.* \(PathModified\)$/ { sub(/^Paths=/, ""); sub(/ \(PathModified\)$/, ""); print }'
 }
 
 watched="$(watch_paths)"
 if [ -z "$watched" ]; then
-	no "the trigger's watch list could not be read (systemctl --user show pi-patch-apply.path -p Paths reported nothing — is the user manager running?)"
+	no "the trigger's watch list could not be read (systemctl --user show $WATCH_UNIT -p Paths reported nothing — is the user manager running?), so neither a patched package nor a patched file's directory can be shown watched"
 else
 	unwatched="$(awk -F'\t' -v w="$watched" '
 		BEGIN { n = split(w, list, "\n"); for (i = 1; i <= n; i++) watched[list[i]] = 1 }
@@ -239,6 +251,56 @@ else
 		no "the trigger does not watch every patched package: $(printf '%s' "$unwatched" | tr '\n' '; ') — add a PathModified= line for each of those directories to pi-patch-apply.path and reload the unit"
 	else
 		ok "the trigger watches every package directory the manifest names ($(printf '%s\n' "$watched" | wc -l) path entries)"
+	fi
+
+	# --- scenario 4: the trigger watches each patched file's directory -------------
+	# A package-directory watch covers the files directly inside it and nothing below: a
+	# rewrite one level down changes only that subdirectory's mtime, fires no watched
+	# ancestor, and lands unpatched with no run and no log entry. Every patched file's
+	# containing directory therefore needs a PathModified line of its own, read from the
+	# patch headers rather than from a table that can drift away from them.
+	patch_targets() { # patch file -> target paths, as the `+++ b/` headers name them
+		grep '^+++ b/' "$1" | sed -e 's|^+++ b/||' -e 's/[[:space:]].*$//'
+	}
+
+	target_dirs() { # -> "TARGET<TAB>directory<TAB>entry" per patched file, "UNVERIFIABLE<TAB>entry<TAB>reason" per unresolved one
+		awk -F'\t' '!/^#/ && NF >= 4 { print $1 "\t" $2 "\t" $3 }' "$ROOT/managed-patches.conf" |
+		while IFS=$'\t' read -r name pkg patch; do
+			if [ ! -f "$patch" ]; then
+				printf 'UNVERIFIABLE\t%s\tits patch file %s does not exist\n' "$name" "$patch"
+				continue
+			fi
+			targets="$(patch_targets "$patch")"
+			if [ -z "$targets" ]; then
+				printf 'UNVERIFIABLE\t%s\t%s names no "+++ b/" target\n' "$name" "$patch"
+				continue
+			fi
+			while IFS= read -r target; do
+				[ -n "$target" ] || continue
+				case "$target" in
+					*/*) dir="$pkg/${target%/*}" ;;
+					*) dir="$pkg" ;;
+				esac
+				printf 'TARGET\t%s\t%s\n' "$dir" "$name"
+			done <<< "$targets"
+		done
+	}
+
+	resolved="$(target_dirs)"
+	unverifiable="$(printf '%s\n' "$resolved" | awk -F'\t' '$1 == "UNVERIFIABLE" { printf "%s%s (%s)", (n++ ? "; " : ""), $2, $3 }')"
+	missing_dirs="$(printf '%s\n' "$resolved" | awk -F'\t' -v w="$watched" '
+		BEGIN { n = split(w, list, "\n"); for (i = 1; i <= n; i++) watched[list[i]] = 1 }
+		$1 == "TARGET" && !($2 in watched) { entries[$2] = entries[$2] (entries[$2] != "" ? "," : "") $3 }
+		END { for (dir in entries) printf "%s [entries: %s]\n", dir, entries[dir] }
+	' | sort)"
+	if [ -n "$unverifiable" ]; then
+		no "the files a registered patch targets could not be resolved, so their directories cannot be shown watched: $(printf '%s' "$unverifiable") — fix the manifest entry or the patch file"
+	fi
+	if [ -n "$missing_dirs" ]; then
+		no "the trigger does not watch every directory that holds a patched file: $(printf '%s' "$missing_dirs" | tr '\n' '; ') — add a PathModified= line for each of those directories to pi-patch-apply.path and reload the unit"
+	fi
+	if [ -z "$unverifiable" ] && [ -z "$missing_dirs" ]; then
+		ok "the trigger watches every directory that holds a patched file ($(printf '%s\n' "$resolved" | grep -c '^TARGET') target file(s), $(printf '%s\n' "$watched" | wc -l) watched path(s))"
 	fi
 fi
 
