@@ -7,13 +7,21 @@ Documentation=file:/home/tinoy/.pi/agent/patches/README.md
 # marker is present again.
 
 [Path]
-# One entry per package directory `managed-patches.conf` names, plus the scope
-# directories that hold them: a package directory missing from this list is
-# rewritten by npm with nothing to fire the service, and lands unpatched.
+# One entry per package directory `managed-patches.conf` names, one per scope
+# directory that holds them, and one per directory that holds a patched file: a
+# watch fires only on the direct children of the path it names, so a rewritten
+# file in a subdirectory below a watched entry changes that subdirectory's mtime
+# and nothing the unit sees, and the patch lands unapplied.
 PathModified=/home/tinoy/.pi/agent/npm/node_modules
 PathModified=/home/tinoy/.pi/agent/npm/node_modules/@juicesharp
 PathModified=/home/tinoy/.pi/agent/npm/node_modules/@juicesharp/rpiv-todo
 PathModified=/home/tinoy/.pi/agent/npm/node_modules/pi-subagents
+PathModified=/home/tinoy/.pi/agent/npm/node_modules/pi-subagents/agents
+PathModified=/home/tinoy/.pi/agent/npm/node_modules/pi-subagents/src/extension
+PathModified=/home/tinoy/.pi/agent/npm/node_modules/pi-subagents/src/runs/background
+PathModified=/home/tinoy/.pi/agent/npm/node_modules/pi-subagents/src/runs/foreground
+PathModified=/home/tinoy/.pi/agent/npm/node_modules/pi-subagents/src/runs/shared
+PathModified=/home/tinoy/.pi/agent/npm/node_modules/pi-subagents/src/tui
 PathModified=/home/tinoy/.pi/agent/npm/node_modules/context-mode
 PathModified=/home/tinoy/.pi/agent/npm/node_modules/context-mode/pi
 Unit=pi-patch-apply.service
