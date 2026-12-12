@@ -3,16 +3,61 @@
 #
 # Configuration lives in /etc/dracut-uki: uki.conf carries the build options and
 # cmdline the kernel command line, so both are readable and editable without
-# touching this script. The image is staged in /tmp because dracut writes the
-# new file before replacing the old one, and the EFI partition has room for only
-# one image at a time.
+# touching this script. The image is built in /tmp, then copied to a staging
+# file beside its destination on the EFI partition and renamed over it, because
+# install truncates the destination before it copies: an interrupted copy would
+# leave a zero-byte image at the path the firmware boots first in its boot
+# order. A rename is one directory operation, so the destination is either the
+# whole old image or the whole new one, never a partial file. The EFI partition
+# has room for only one image at a time, which is why the build itself stays in
+# /tmp. A staging file survives a kill that no trap catches, and one of them
+# consumes the room the next copy needs, so the run starts by reclaiming the
+# ones earlier runs left behind.
 set -euo pipefail
 
 out=/efi/EFI/Linux/arch.efi
 cmdline_file=/etc/dracut-uki/cmdline
+outdir=$(readlink -f "${out%/*}")
+
+# Removing a staging file is only safe while no other rebuild is between its own
+# mktemp and its rename, so the whole run holds one lock, build included. An age
+# threshold cannot give that guarantee: a copy stalled on a busy partition has
+# no upper bound on how long it stays live.
+lock=/run/uki-rebuild.lock
+exec 9>"$lock"
+flock -w 600 9 || {
+	echo "uki-rebuild: another rebuild has held $lock for 600 seconds" >&2
+	exit 1
+}
+
+# mktemp names the staging file arch.efi followed by six alphanumeric
+# characters, and that exact form is the only name this sweep removes: the
+# target itself, the loader's files and any other image have different names.
+# Only a regular file qualifies, so a symlink or a device wearing a staging name
+# is left alone.
+reclaim_stale_staging() {
+	local f size removed=0 freed=0
+	for f in "$outdir"/arch.efi.??????; do
+		[[ $f =~ /arch\.efi\.[A-Za-z0-9]{6}$ ]] || continue
+		if [ -L "$f" ] || [ ! -f "$f" ]; then
+			continue
+		fi
+		size=$(stat -c %s -- "$f")
+		rm -f -- "$f"
+		removed=$((removed + 1))
+		freed=$((freed + size))
+		echo "uki-rebuild: removed stale staging file ${f##*/}, $size bytes" >&2
+	done
+	if [ "$removed" -gt 0 ]; then
+		echo "uki-rebuild: reclaimed $freed bytes from $removed stale staging file(s) in $outdir" >&2
+	fi
+}
+
+reclaim_stale_staging
 
 stage=$(mktemp -d /tmp/uki.XXXXXX)
-trap 'rm -rf "$stage"' EXIT
+tmp=
+trap 'rm -rf "$stage"; [ -z "$tmp" ] || rm -f "$tmp"' EXIT
 
 kver=$(ls -1 /usr/lib/modules | sort -V | tail -1)
 
@@ -20,4 +65,20 @@ dracut --force --uefi --add-confdir /etc/dracut-uki \
 	--hostonly --kernel-cmdline "$(cat "$cmdline_file")" \
 	--kver "$kver" "$stage/arch.efi"
 
-install -m700 "$stage/arch.efi" "$out"
+# The staging file sits beside the destination so the rename never crosses a
+# filesystem, and the copy is measured against the partition's free space first:
+# a copy that runs out of room partway leaves the old image in place but still
+# costs a full pass over a 60 to 96 megabyte file, and its failure would be
+# indistinguishable from a build failure in the hook's output.
+need=$(stat -c %s "$stage/arch.efi")
+avail=$(df -B1 --output=avail "$outdir" | tail -n 1)
+if [ "$need" -gt "$avail" ]; then
+	echo "uki-rebuild: the new image needs $need bytes and $outdir has $avail free" >&2
+	exit 1
+fi
+
+tmp=$(mktemp "$out.XXXXXX")
+install -m700 "$stage/arch.efi" "$tmp"
+sync "$tmp"
+mv -f "$tmp" "$out"
+sync -f "$out"
