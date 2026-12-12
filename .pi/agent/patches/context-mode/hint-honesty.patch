@@ -80,24 +80,24 @@
      const prompt = typeof event.prompt === "string" ? event.prompt : void 0;
      const rerun = prompt !== void 0 && prompt === openPrompt;
      openPrompt = prompt;
-@@ -64575,7 +64584,8 @@
+@@ -64685,7 +64685,8 @@
        input: event.input,
        content: textOf2(event.content),
        isError: event.isError === true,
 -      keep: excludedTools(pi, host).includes(str3(event.toolName))
 +      keep: excludedTools(pi, host).includes(str3(event.toolName)),
 +      agentTools: activeTools
-     }, turn);
+     }, turn, ctx);
      if (out.stdout === "") return void 0;
      const patch = { content: [{ type: "text", text: out.stdout }] };
 --- a/README.md
 +++ b/README.md
-@@ -516,7 +516,7 @@
+@@ -517,7 +517,7 @@
          memory AGENTS.md #0: # Agent rules
          … +10 lines (ctrl+o to expand)
     ```
--8. **Run, then replace.** On hosts that run the tool first, the `PostToolUse` hook checks the result. Output over `REPLACE_TRIGGER_BYTES` (4,096 B) goes into the index whole, and the agent gets the best-matching chunks and one `ctx_search` line for the rest ([dispatch.ts](https://github.com/mksglu/context-mode/blob/v2.2.12/src/core/hooks/dispatch.ts)).
-+8. **Run, then replace.** On hosts that run the tool first, the `PostToolUse` hook checks the result. Output over `REPLACE_TRIGGER_BYTES` (4,096 B) goes into the index whole, and the agent gets the best-matching chunks and one `ctx_search` line for the rest ([dispatch.ts](https://github.com/mksglu/context-mode/blob/v2.2.12/src/core/hooks/dispatch.ts)). The line is offered only when the session has a way to act on it: with `ctx_search` available it names that call, a host that can read the stored handle another way gets that route named instead, and a session with neither gets the whole result, because a hint naming a tool the session does not have loses the content it points at.
- 9. **Journal and compaction.** The hooks log each prompt, edit, command, tool error and decision in a journal. After a compaction the agent gets a state block of at most `STATE_BUDGET` (2,048 B), and each long line becomes a `ctx_resume(seq)` pointer to the full row; one `ctx_resume` reply is at most `RESUME_CAP` (2,048 B). On the next prompt, a prompt-match block brings back the journal rows that match it by BM25 ([ADR-0009](https://github.com/mksglu/context-mode/blob/v2.2.12/docs/architecture/adr/0009-compaction-and-memory.md)).
+-8. **Run, then replace.** On hosts that run the tool first, the `PostToolUse` hook checks the result. Output over `REPLACE_TRIGGER_BYTES` (4,096 B) goes into the index whole, and the agent gets the best-matching chunks and one `ctx_search` line for the rest ([dispatch.ts](https://github.com/mksglu/context-mode/blob/v2.2.17/src/core/hooks/dispatch.ts)).
++8. **Run, then replace.** On hosts that run the tool first, the `PostToolUse` hook checks the result. Output over `REPLACE_TRIGGER_BYTES` (4,096 B) goes into the index whole, and the agent gets the best-matching chunks and one `ctx_search` line for the rest ([dispatch.ts](https://github.com/mksglu/context-mode/blob/v2.2.17/src/core/hooks/dispatch.ts)). The line is offered only when the session has a way to act on it: with `ctx_search` available it names that call, a host that can read the stored handle another way gets that route named instead, and a session with neither gets the whole result, because a hint naming a tool the session does not have loses the content it points at.
+ 9. **Journal and compaction.** The hooks log each prompt, edit, command, tool error and decision in a journal. After a compaction the agent gets a state block of at most `STATE_BUDGET` (2,048 B), and each long line becomes a `ctx_resume(seq)` pointer to the full row; one `ctx_resume` reply is at most `RESUME_CAP` (2,048 B). On the next prompt, a prompt-match block brings back the journal rows that match it by BM25 ([ADR-0009](https://github.com/mksglu/context-mode/blob/v2.2.17/docs/architecture/adr/0009-compaction-and-memory.md)).
  
     `ctx_resume` with empty parameters returns the state block, in the same run: 209 B.
