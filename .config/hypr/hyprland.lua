@@ -113,6 +113,10 @@ hl.config({
         -- ANR dialog: the default 5 missed pings fires on merely-busy apps
         -- (VS Code under load); 10 keeps the Terminate/Wait choice for real hangs.
         anr_missed_pings = 10,
+        -- The compositor paints its own logo over the background until the first
+        -- window maps; the wallpaper service already covers the desktop, so the
+        -- logo only shows as an unwanted flash at session start.
+        disable_hyprland_logo = true,
 	bell_sound = "none"
     },
 })
