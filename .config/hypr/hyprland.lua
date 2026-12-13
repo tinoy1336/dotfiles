@@ -162,7 +162,7 @@ hl.bind(mod .. " + Y", hl.dsp.exec_cmd(musicApp))
 hl.window_rule({
     name     = "float-decorations",
     match    = { float = true },
-    rounding = 12,
+    rounding = 14,
     decorate = true,
     border_size = 1,
 })
@@ -260,7 +260,7 @@ hl.bind(mod .. " + CTRL + Up",    hl.dsp.window.resize({ x = 0, y = -60, relativ
 hl.bind(mod .. " + CTRL + Down",  hl.dsp.window.resize({ x = 0, y = 60,  relative = true }))
 
 -- Smart gaps: zero gaps + no decorations while a single tiled window is visible;
--- floated windows keep the global rounding (12) + border, so they still match tiled.
+-- floated windows keep the global rounding (14) + border, so they still match tiled.
 hl.workspace_rule({ workspace = "w[tv1]", gaps_out = 0, gaps_in = 0, no_border = true, no_rounding = true, decorate = false })
 
 -- Resize/open animation: subtle spring
