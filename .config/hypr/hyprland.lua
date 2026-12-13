@@ -56,10 +56,13 @@ hl.config({
         hide_on_tablet = true,
         hide_on_key_press = false,
         inactive_timeout = 0,
-        -- Software cursors: with the hardware cursor plane the pointer can stop
-        -- being drawn after a stretch of idle on this GPU, which reads as a
-        -- cursor that vanishes on its own.
-        no_hardware_cursors = true
+        -- Hardware cursors: the previous default was software cursors because the
+        -- hardware cursor plane could stop drawing the pointer after a stretch of
+        -- idle on this GPU. Software cursors are drawn INTO the scene, so every
+        -- screencopy carries the pointer — a region selection bakes the reticle
+        -- in at the corner the drag ended on. Back on the hardware plane, which
+        -- the compositor leaves out of the copied buffer unless grim is asked.
+        no_hardware_cursors = false
     },
     general = {
         gaps_out = 10,
