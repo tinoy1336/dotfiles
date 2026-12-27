@@ -4,7 +4,8 @@
 # ch.proton.drive/drive-sdk-cli) — no background daemon involved.
 #
 # Usage:
-#   wallpapers-sync pull [--apply]   Cloud -> local. Compares the remote
+#   wallpapers                       Print the command list and exit 0.
+#   wallpapers pull [--apply]        Cloud -> local. Compares the remote
 #                                    listing (bytes + SHA-1) against the local
 #                                    tree and downloads only files that are
 #                                    missing or whose content differs, so an
@@ -12,31 +13,76 @@
 #                                    --apply sets a random wallpaper after.
 #                                    Local files with no cloud counterpart are
 #                                    offered for deletion one at a time (y/N).
-#   wallpapers-sync                  Both directions in ONE pass: one cloud
+#   wallpapers sync                  Both directions in ONE pass: one cloud
 #                                    listing, one local scan, then the files
 #                                    that differ are downloaded and uploaded.
 #                                    Local content wins where both sides differ.
 #                                    No strays prompt in this mode.
-#   wallpapers-sync push             Local -> cloud. Uploads only files absent
+#   wallpapers push                  Local -> cloud. Uploads only files absent
 #                                    remotely or whose SHA-1 differs. Cloud
 #                                    files with no local counterpart are
 #                                    offered for trashing one at a time (y/N).
 #                                    Never deletes remote files itself —
 #                                    deletions don't propagate.
-#   wallpapers-sync apply            Set a random wallpaper from ~/wallpapers
+#   wallpapers apply                 Set a random wallpaper from ~/wallpapers
 #                                    (awww fade) + sync it to the greeter.
-#   wallpapers-sync apply-greeter    Apply the greeter's synced wallpaper (the
+#   wallpapers apply-greeter         Apply the greeter's synced wallpaper (the
 #                                    image the login screen showed) so the
 #                                    post-login handoff fades seamlessly.
+#   wallpapers next                  Advance to the next .png in ~/wallpapers
+#                                    (sorted, wrapping) with an awww fade +
+#                                    sync it to the greeter.
+#   wallpapers set <file|name>       Apply one chosen wallpaper: an absolute
+#                                    path, ~/wallpapers/<name>, or a .png name
+#                                    in ~/wallpapers.
+#   wallpapers unset                 Clear the current wallpaper from the screen
+#                                    (awww clear).
+#   wallpapers fit [mode]            Show or set the persisted awww resize mode
+#                                    for apply/next/set: crop, fit, stretch or
+#                                    no (default crop). Setting a mode reapplies
+#                                    the current image immediately. Stored at
+#                                    $XDG_CONFIG_HOME/wallpapers/fit.
+#   wallpapers timer on|off          Enable and start, or disable and stop,
+#                                    wallpaper-cycle.timer (10 min rotation).
+#   wallpapers timer [status]        Report the timer state; exits 0 only when
+#                                    it is both enabled and active.
+#   wallpapers help                  List the commands.
 set -uo pipefail
 
 dest="$HOME/wallpapers"
 remote="/my-files/Wallpapers"
 transition_type="fade"
 transition_duration=2
+fit_dir="${XDG_CONFIG_HOME:-$HOME/.config}/wallpapers"
+fit_file="$fit_dir/fit"
 
 log() { printf '%s\n' "$*"; }
-die() { printf 'wallpapers-sync: %s\n' "$*" >&2; exit 1; }
+die() { printf 'wallpapers: %s\n' "$*" >&2; exit 1; }
+
+usage() {
+    cat <<'EOF'
+usage: wallpapers <command> [args]  (no argument prints this help)
+
+  sync                   Sync ~/wallpapers <-> /my-files/Wallpapers in one pass
+  pull [--apply]         Cloud -> local; --apply sets a random wallpaper after
+  push                   Local -> cloud
+  apply                  Set a random wallpaper (awww fade) and copy it to greeter
+  next                   Advance to the next local wallpaper and copy it to greeter
+  set <file|name>        Apply a chosen wallpaper path or .png name in ~/wallpapers
+  unset                  Clear the current wallpaper from the screen (awww clear)
+  fit [mode]             Show or set the awww resize mode for apply/next/set:
+                         crop, fit, stretch or no (default crop). Setting a
+                         mode reapplies the current wallpaper immediately.
+                         Stored in $XDG_CONFIG_HOME/wallpapers/fit
+  apply-greeter          Apply the greeter's synced wallpaper at login
+  timer [on|off|status]  Enable and start, disable and stop, or report
+                         wallpaper-cycle.timer; status is the default and exits
+                         0 only when enabled and active
+  help                   Show this message (also the default with no argument)
+EOF
+}
+
+usage_error() { usage >&2; exit 1; }
 
 # 12 x 5 s bounds the wait at 60 s. The CLI answers at once when it is
 # unauthenticated, so the retries cover a daemon still starting rather than a
@@ -128,7 +174,7 @@ human_bytes() {
 prompt_yes() {
     local ans=""
     [ -t 0 ] || return 1
-    printf 'wallpapers-sync: %s [y/N] ' "$1" >&2
+    printf 'wallpapers: %s [y/N] ' "$1" >&2
     read -r ans || ans=""
     case "$ans" in
         [yY] | [yY][eE][sS]) return 0 ;;
@@ -147,17 +193,17 @@ handle_strays() { # $1 = side (local|cloud), rest = names
     if [ "$side" = local ]; then noun="local file"; else noun="cloud file"; fi
 
     if ! [ -t 0 ]; then
-        printf 'wallpapers-sync: %d %s(s) with no counterpart — left untouched (no terminal, nothing removed):\n' \
+        printf 'wallpapers: %d %s(s) with no counterpart — left untouched (no terminal, nothing removed):\n' \
             "$#" "$noun" >&2
         for n in "$@"; do
             shown=$((shown + 1))
-            [ "$shown" -le 10 ] && printf 'wallpapers-sync:   %s\n' "$n" >&2
+            [ "$shown" -le 10 ] && printf 'wallpapers:   %s\n' "$n" >&2
         done
-        [ "$#" -gt 10 ] && printf 'wallpapers-sync:   ... and %d more\n' "$(( $# - 10 ))" >&2
+        [ "$#" -gt 10 ] && printf 'wallpapers:   ... and %d more\n' "$(( $# - 10 ))" >&2
         return 0
     fi
 
-    printf 'wallpapers-sync: %d %s(s) with no counterpart:\n' "$#" "$noun" >&2
+    printf 'wallpapers: %d %s(s) with no counterpart:\n' "$#" "$noun" >&2
     for n in "$@"; do
         if [ "$side" = local ]; then
             if prompt_yes "Delete local $n?"; then
@@ -172,7 +218,7 @@ handle_strays() { # $1 = side (local|cloud), rest = names
                     removed=$((removed + 1))
                     log "Trashed cloud: $n"
                 else
-                    printf 'wallpapers-sync: could not trash %s\n' "$n" >&2
+                    printf 'wallpapers: could not trash %s\n' "$n" >&2
                 fi
             fi
         fi
@@ -297,11 +343,71 @@ reconcile() {
     log "Done: ${#paths[@]} downloaded ($(human_bytes "$dl_bytes")), ${#files[@]} uploaded ($(human_bytes "$up_bytes")) in ${elapsed}s."
 }
 
-# Core apply: awww-fade a specific image, retrying until the daemon accepts.
+# Read the persisted awww resize mode into REPLY; absent or invalid values fall
+# back to crop, matching awww's own default.
+fit_read() {
+    local mode="crop"
+    if [ -r "$fit_file" ]; then
+        IFS= read -r mode < "$fit_file" || true
+        case "$mode" in
+            crop | fit | stretch | no) ;;
+            *) mode="crop" ;;
+        esac
+    fi
+    REPLY="$mode"
+}
+
+fit_show() {
+    fit_read
+    log "wallpaper fit: $REPLY"
+}
+
+# Read the currently displayed image path from awww query into REPLY. Returns 1
+# when no image is displayed, such as after awww clear.
+current_wallpaper() {
+    local line
+    while IFS= read -r line; do
+        case "$line" in
+            *"currently displaying: image: "*)
+                REPLY="${line#*currently displaying: image: }"
+                return 0
+                ;;
+        esac
+    done < <(awww query 2>/dev/null)
+    REPLY=""
+    return 1
+}
+
+fit_set() {
+    local mode="$1" tmp
+    case "$mode" in
+        crop | fit | stretch | no) ;;
+        *) die "unknown fit mode: $mode (expected crop, fit, stretch or no)" ;;
+    esac
+    mkdir -p "$fit_dir" || die "cannot create $fit_dir"
+    tmp="$(mktemp "$fit_dir/.fit.XXXXXX")" || die "cannot write $fit_file"
+    if ! printf '%s\n' "$mode" > "$tmp"; then
+        rm -f -- "$tmp"
+        die "cannot write $fit_file"
+    fi
+    if ! mv -f -- "$tmp" "$fit_file"; then
+        rm -f -- "$tmp"
+        die "cannot write $fit_file"
+    fi
+    log "wallpaper fit: $mode"
+    if current_wallpaper; then
+        apply_file "$REPLY"
+    fi
+}
+
+# Core apply: awww-fade a specific image with the stored resize mode, retrying
+# until the daemon accepts.
 apply_file() {
-    local pick="$1"
+    local pick="$1" resize
+    fit_read
+    resize="$REPLY"
     for _ in $(seq 1 10); do
-        if awww img "$pick" --transition-type "$transition_type" --transition-duration "$transition_duration" 2>/dev/null; then
+        if awww img "$pick" --transition-type "$transition_type" --transition-duration "$transition_duration" --resize "$resize" 2>/dev/null; then
             log "Applied: $pick"
             return 0
         fi
@@ -328,12 +434,12 @@ publish_greeter_wallpaper() {
         return 0
     fi
     if [ ! -r "$src" ]; then
-        printf 'wallpapers-sync: greeter wallpaper NOT synced — unreadable source: %s (login keeps %s)\n' \
+        printf 'wallpapers: greeter wallpaper NOT synced — unreadable source: %s (login keeps %s)\n' \
             "$src" "$(basename "$GREETER_WALLPAPER")" >&2
         return 1
     fi
     if ! err="$(cp -f "$src" "$GREETER_WALLPAPER" 2>&1)"; then
-        printf 'wallpapers-sync: greeter wallpaper NOT synced — %s NOT replaced (%s); login keeps the previous image\n' \
+        printf 'wallpapers: greeter wallpaper NOT synced — %s NOT replaced (%s); login keeps the previous image\n' \
             "$GREETER_WALLPAPER" "${err:-cp failed}" >&2
         return 1
     fi
@@ -341,14 +447,28 @@ publish_greeter_wallpaper() {
     return 0
 }
 
-apply() {
+# Pick the image to apply into REPLY: random skips the image already on screen
+# when alternatives exist; next takes the following sorted path and wraps.
+pick_wallpaper() { # $1 = random|next
+    local mode="$1" current
     shopt -s nullglob
     local walls=("$dest"/*.png)
     shopt -u nullglob
     [ ${#walls[@]} -eq 0 ] && die "no .png files in $dest"
-    # Never pick the image already on screen (when alternatives exist).
-    local current
-    current="$(awww query 2>/dev/null | sed -n 's/.*currently displaying: image: //p' | head -n1)"
+    if current_wallpaper; then current="$REPLY"; fi
+    if [ "$mode" = next ]; then
+        local i pick="${walls[0]}"
+        if [ -n "$current" ] && [ ${#walls[@]} -gt 1 ]; then
+            for i in "${!walls[@]}"; do
+                if [ "${walls[$i]}" = "$current" ]; then
+                    pick="${walls[$(( (i + 1) % ${#walls[@]} ))]}"
+                    break
+                fi
+            done
+        fi
+        REPLY="$pick"
+        return 0
+    fi
     if [ -n "$current" ] && [ ${#walls[@]} -gt 1 ]; then
         local others=()
         local w
@@ -357,9 +477,78 @@ apply() {
         done
         [ ${#others[@]} -gt 0 ] && walls=("${others[@]}")
     fi
-    local pick="${walls[$((RANDOM % ${#walls[@]}))]}"
+    REPLY="${walls[$((RANDOM % ${#walls[@]}))]}"
+}
+
+apply_path() {
+    local pick="$1"
     apply_file "$pick"
     publish_greeter_wallpaper "$pick" || exit 1
+}
+
+apply_pick() { # $1 = random|next
+    pick_wallpaper "$1"
+    apply_path "$REPLY"
+}
+
+apply() { apply_pick random; }
+next_wallpaper() { apply_pick next; }
+
+# Resolve $1 to an image path in REPLY: absolute, ~/wallpapers/<name>, or a
+# .png name in ~/wallpapers.
+resolve_wallpaper() {
+    local arg="$1" path=""
+    if [[ "$arg" == /* ]]; then
+        path="$arg"
+    elif [ "${arg#\~/}" != "$arg" ]; then
+        path="$HOME/${arg#\~/}"
+    elif [[ "$arg" == *.png ]] && [ -f "$dest/$arg" ]; then
+        path="$dest/$arg"
+    elif [ -f "$dest/$arg.png" ]; then
+        path="$dest/$arg.png"
+    elif [ -f "$arg" ]; then
+        path="$(realpath -- "$arg" 2>/dev/null || printf '%s' "$arg")"
+    fi
+    if [ -z "$path" ] || [ ! -f "$path" ] || [ ! -r "$path" ]; then
+        die "wallpaper not found or unreadable: $arg"
+    fi
+    REPLY="$path"
+}
+
+set_wallpaper() {
+    resolve_wallpaper "$1"
+    apply_path "$REPLY"
+}
+
+unset_wallpaper() {
+    for _ in $(seq 1 10); do
+        if awww clear 2>/dev/null; then
+            log "Cleared: current wallpaper removed"
+            return 0
+        fi
+        sleep 2
+    done
+    die "awww-daemon unreachable"
+}
+
+timer_on() {
+    systemctl --user enable --now wallpaper-cycle.timer || die "could not enable wallpaper-cycle.timer"
+    log "wallpaper rotation timer: enabled and active"
+}
+
+timer_off() {
+    systemctl --user disable --now wallpaper-cycle.timer || die "could not disable wallpaper-cycle.timer"
+    log "wallpaper rotation timer: disabled and inactive"
+}
+
+timer_status() {
+    local enabled active
+    enabled="$(systemctl --user is-enabled wallpaper-cycle.timer 2>/dev/null || true)"
+    active="$(systemctl --user is-active wallpaper-cycle.timer 2>/dev/null || true)"
+    [ -n "$enabled" ] || enabled="unknown"
+    [ -n "$active" ] || active="unknown"
+    log "wallpaper rotation timer: $enabled, $active"
+    [ "$enabled" = enabled ] && [ "$active" = active ]
 }
 
 # Login handoff: apply the SAME image the greeter showed (the synced greeter
@@ -383,18 +572,49 @@ apply_greeter() {
 }
 
 case "${1:-}" in
-    "")    reconcile sync ;;
+    "")             usage ;;
+    sync)           [ $# -eq 1 ] || usage_error; reconcile sync ;;
     pull)
         shift
         # A plain pull must exit 0; a failing "test && apply" tail used to make
         # every successful pull report failure to its caller.
         case "${1:-}" in
-            --apply) reconcile pull; apply ;;
-            *)       reconcile pull ;;
+            "")      reconcile pull ;;
+            --apply) [ $# -eq 1 ] || usage_error; reconcile pull; apply ;;
+            *)       usage_error ;;
         esac
         ;;
-    push)  reconcile push ;;
-    apply) apply ;;
-    apply-greeter) apply_greeter ;;
-    *)     die "usage: wallpapers-sync [pull [--apply]|push|apply|apply-greeter] (no argument = sync both ways)" ;;
+    push)           [ $# -eq 1 ] || usage_error; reconcile push ;;
+    apply)          [ $# -eq 1 ] || usage_error; apply ;;
+    apply-greeter)  [ $# -eq 1 ] || usage_error; apply_greeter ;;
+    next)           [ $# -eq 1 ] || usage_error; next_wallpaper ;;
+    set)
+        [ $# -eq 2 ] || usage_error
+        set_wallpaper "$2"
+        ;;
+    unset)          [ $# -eq 1 ] || usage_error; unset_wallpaper ;;
+    fit)
+        shift
+        [ $# -le 1 ] || usage_error
+        case "${1:-}" in
+            "") fit_show ;;
+            crop | fit | stretch | no) fit_set "$1" ;;
+            *) die "unknown fit mode: $1 (expected crop, fit, stretch or no)" ;;
+        esac
+        ;;
+    timer)
+        shift
+        [ $# -le 1 ] || usage_error
+        case "${1:-status}" in
+            on)     timer_on ;;
+            off)    timer_off ;;
+            status) timer_status ;;
+            *)      usage_error ;;
+        esac
+        ;;
+    help | -h | --help)
+        [ $# -eq 1 ] || usage_error
+        usage
+        ;;
+    *) usage_error ;;
 esac

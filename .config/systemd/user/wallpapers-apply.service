@@ -4,7 +4,7 @@ After=graphical-session.target awww-daemon.service
 
 [Service]
 Type=oneshot
-ExecStart=%h/.local/bin/wallpapers-sync apply-greeter
+ExecStart=%h/.local/bin/wallpapers apply-greeter
 
 [Install]
 WantedBy=graphical-session.target

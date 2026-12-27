@@ -217,7 +217,7 @@ directory, named by `core.excludesFile`. It holds one entry,
 | `.config/colourway/` | `palette.json`, the source of every rendered colour, and the KDE carrier beside it |
 | `.config/gtk-3.0/`, `.config/gtk-4.0/` | GTK theming, window-decoration assets, and the rendered palette each `gtk.css` imports |
 | `.config/` (single files) | terminal, launcher, audio, file-dialog, htop, yad, portal and desktop-entry config, the XDG user directories, and `.config/environment.d/` |
-| `.local/bin/` | the wrapper, `host-apply`, `cli-keys`, `inject`, `auto-rotate`, `wallpapers-sync`, `hypr-dpms`, `reload-bluetooth`, `fix-asus-kbd`, `touch-recover`, the sudo shim and the pi wrapper scripts. The promptd clients and the shell's `tinshell-*` links (including `tinshell-perf`) are ignored: that tree's `setup.sh` recreates them, and the removed `shell-mem-probe` path stays ignored so a stale copy cannot be committed |
+| `.local/bin/` | the wrapper, `host-apply`, `cli-keys`, `inject`, `auto-rotate`, `wallpapers`, `hypr-dpms`, `reload-bluetooth`, `fix-asus-kbd`, `touch-recover`, the sudo shim and the pi wrapper scripts. The promptd clients and the shell's `tinshell-*` links (including `tinshell-perf`) are ignored: that tree's `setup.sh` recreates them, and the removed `shell-mem-probe` path stays ignored so a stale copy cannot be committed |
 | `.pi/` | the pi configuration: the provider table, `agent/settings.json` with the default model, the package list, the theme and the agent overrides, the locally authored extensions, the skills, the package patch set with its applier and self test, the test rigs, and the rendered theme. The four bookkeeping keys pi rewrites into `agent/settings.json` ride along in occasional diffs, because pi reads one settings file per scope and offers no include to put them elsewhere |
 | `.local/pi/foreman/` | two protocol documents for a supervised pi run |
 | shell and identity | `.zshrc`, `.zshenv`, `.bashrc`, `.bash_profile`, `.bash_logout`, `.gitconfig`, `.tmux.conf`, `.gtkrc-2.0` |
@@ -346,6 +346,14 @@ keyring daemon, and merges `Xft.dpi: 192` into the X resources so zero-scaled
 X11 clients render at the panel's native resolution. The shell is not started
 from there, and neither are its per-app development units: a stray island beside
 the shell is a bug.
+
+Wallpaper handling lives in `wallpapers`: `sync` reconciles Proton Drive,
+`apply`/`next`/`set` choose an image, `unset` clears the screen with `awww
+clear`, `fit [mode]` persists the awww resize mode (`crop`, `fit`, `stretch` or
+`no`, default `crop`) at `$XDG_CONFIG_HOME/wallpapers/fit` and reapplies the
+currently displayed image immediately when a mode is set, and `timer
+on|off|status` controls the 10-minute rotation timer without `set`/`unset`
+changing its state.
 
 `hypridle` locks at 300 seconds, blanks the screen at 330, and suspends at 1800.
 `graphical-session.target` is inactive here, so its packaged unit needs that

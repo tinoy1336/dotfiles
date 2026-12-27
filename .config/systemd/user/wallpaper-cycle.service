@@ -4,4 +4,4 @@ After=awww-daemon.service
 
 [Service]
 Type=oneshot
-ExecStart=%h/.local/bin/wallpapers-sync apply
+ExecStart=%h/.local/bin/wallpapers apply

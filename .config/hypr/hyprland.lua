@@ -129,12 +129,12 @@ hl.config({
 
 hl.on("hyprland.start", function()
     -- awww wallpaper daemon (awww-daemon.service) over ~/wallpapers, which
-    -- wallpapers-sync pulls/pushes and wallpaper-cycle.timer rotates; started
+    -- wallpapers pulls/pushes and wallpaper-cycle.timer rotates; started
     -- first so the wallpaper paints as early as possible after the greeter handoff.
     hl.exec_cmd("systemctl --user start awww-daemon")
     -- The same wallpaper the greeter showed, applied at once to avoid the
     -- near-black flash between DRM takeover and the wallpaper layer mapping.
-    hl.exec_cmd("sh -c '$HOME/.local/bin/wallpapers-sync apply-greeter'")
+    hl.exec_cmd("sh -c '$HOME/.local/bin/wallpapers apply-greeter'")
     -- The shell (tinshell-shell.service) is not autostarted from here, and the
     -- per-app dev units never are either: a stray island would run beside it.
     -- Auto-rotate: auto-rotate.service rotates eDP-1 + touch input in tablet mode
