@@ -164,12 +164,12 @@ hl.bind(mod .. " + F", hl.dsp.exec_cmd(mainBrowser))
 hl.bind(mod .. " + G", hl.dsp.exec_cmd(altBrowser))
 hl.bind(mod .. " + Y", hl.dsp.exec_cmd(musicApp))
 
--- SUPER+SHIFT+M: re-arm the hardware cursor plane. aquamarine 0.16.0 can accept
+-- SUPER+SHIFT+C: re-arm the hardware cursor plane. aquamarine 0.16.0 can accept
 -- a cursor buffer and then drop it on every commit without telling the
 -- compositor, so the pointer stops being drawn while it still moves and clicks.
 -- Remove this bind and ~/.local/bin/hypr-cursor-fix once the installed
 -- aquamarine carries hyprwm/aquamarine#499.
-hl.bind(mod .. " + SHIFT + M", hl.dsp.exec_cmd("sh -c '$HOME/.local/bin/hypr-cursor-fix'"))
+hl.bind(mod .. " + SHIFT + C", hl.dsp.exec_cmd("sh -c '$HOME/.local/bin/hypr-cursor-fix'"))
 
 -- Float decoration: border, frame and corner radius for every floating window.
 hl.window_rule({

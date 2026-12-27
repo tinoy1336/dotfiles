@@ -7,7 +7,7 @@
 # cursor state, which is what this does: hide, show, then nudge the pointer one
 # pixel and put it back, all through the compositor's Lua path.
 #
-# Bind: SUPER + SHIFT + M (~/.config/hypr/hyprland.lua). Goes away once the
+# Bind: SUPER + SHIFT + C (~/.config/hypr/hyprland.lua). Goes away once the
 # installed aquamarine carries hyprwm/aquamarine#499.
 set -u
 
