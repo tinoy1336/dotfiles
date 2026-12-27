@@ -1,18 +1,19 @@
 #!/bin/sh
 # boundary-check — the tracked set may not carry the shell's own machinery.
 #
-# The shell repository owns the unit files its setup.sh renders and the promptd
-# clients it links into ~/.local/bin. This repository carries what a restore
-# writes into a home, so those paths are not tracked here. Fourteen of them left
-# the tracked set for that reason, and nothing else in this repository would
-# notice one coming back: shellcheck reads the tracked set for shell scripts, the
-# portability gate reads it for path references, the palette gate reads it for
-# rendered files and the rehearsal proves it can rebuild a home — none of them
-# reads it for membership. A stray `git add -f`, a widened `.gitignore` negation
-# or a new copy placed in one of those directories therefore passes every run.
+# The shell repository owns the unit files its setup.sh renders, the promptd
+# clients and the helper links it puts in ~/.local/bin. This repository carries
+# what a restore writes into a home, so those paths are not tracked here. The
+# shell paths listed below are the boundary; nothing else in this repository
+# would notice one coming back: shellcheck reads the tracked set for shell
+# scripts, the portability gate reads it for path references, the palette gate
+# reads it for rendered files and the rehearsal proves it can rebuild a home —
+# none of them reads it for membership. A stray `git add -f`, a widened
+# `.gitignore` negation or a new copy placed in one of those directories therefore
+# passes every run.
 #
-# The list below is the boundary itself, taken from the inventory that decided the
-# move, one path per line. A path on it that is tracked again fails the run.
+# The list below is the boundary itself, one path per line. A path on it that is
+# tracked again fails the run.
 #
 # Usage: boundary-check.sh
 #
@@ -61,6 +62,9 @@ done <<'PATHS'
 .local/bin/sudo-approve-askpass
 .local/bin/sudo-approve-password-cat
 .local/bin/zenity
+# the shell's probe/scan tool and the removed shell-mem-probe path
+.local/bin/tinshell-perf
+.local/bin/shell-mem-probe
 PATHS
 
 [ "$status" -eq 0 ] || {

@@ -74,8 +74,10 @@ parent would otherwise sweep them back in.
 
 Five shapes are worth copying, and a sixth decides a whole class of file:
 
-- **A symlink into another tree.** The three `.local/bin/tinshell-*` lines name
-  the link so it is never committed: the shell's `setup.sh` recreates it.
+- **A symlink into another tree.** The `.local/bin/tinshell-*` lines name the
+  shell-owned links so they are never committed: the shell's `setup.sh`
+  recreates them, and the removed `.local/bin/shell-mem-probe` path stays
+  ignored.
 - **A generated file the machine needs.** `.config/hypr/rules/` is ignored rather
   than left untracked, so `git clean` in this work tree cannot delete it.
 - **A profile that must stay denied.** `.config/VSCodium/` and
@@ -244,9 +246,9 @@ A record that matches nothing is reported as stale, so an excused reference that
 moved leaves a line to delete. Exit `2` means the check did not run.
 
 **`boundary-check.sh`** reads membership rather than content. The shell's
-repository owns the unit files its `setup.sh` renders and the promptd clients it
-links into `~/.local/bin`; fourteen such paths are listed in the script, and one
-appearing in the tracked set again fails the run:
+repository owns the unit files its `setup.sh` renders, the promptd clients it
+links into `~/.local/bin` and its helper links; sixteen such paths are listed in
+the script, and one appearing in the tracked set again fails the run:
 
 ```text
 boundary-check: .local/bin/prompt is tracked again

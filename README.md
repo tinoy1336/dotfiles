@@ -217,7 +217,7 @@ directory, named by `core.excludesFile`. It holds one entry,
 | `.config/colourway/` | `palette.json`, the source of every rendered colour, and the KDE carrier beside it |
 | `.config/gtk-3.0/`, `.config/gtk-4.0/` | GTK theming, window-decoration assets, and the rendered palette each `gtk.css` imports |
 | `.config/` (single files) | terminal, launcher, audio, file-dialog, htop, yad, portal and desktop-entry config, the XDG user directories, and `.config/environment.d/` |
-| `.local/bin/` | the wrapper, `host-apply`, `cli-keys`, `inject`, `auto-rotate`, `wallpapers-sync`, `hypr-dpms`, `shell-mem-probe`, `reload-bluetooth`, `fix-asus-kbd`, `touch-recover`, the sudo shim and the pi wrapper scripts. The promptd clients and the three `tinshell-*` links into the shell's tree are ignored: that tree's `setup.sh` recreates them |
+| `.local/bin/` | the wrapper, `host-apply`, `cli-keys`, `inject`, `auto-rotate`, `wallpapers-sync`, `hypr-dpms`, `reload-bluetooth`, `fix-asus-kbd`, `touch-recover`, the sudo shim and the pi wrapper scripts. The promptd clients and the shell's `tinshell-*` links (including `tinshell-perf`) are ignored: that tree's `setup.sh` recreates them, and the removed `shell-mem-probe` path stays ignored so a stale copy cannot be committed |
 | `.pi/` | the pi configuration: the provider table, `agent/settings.json` with the default model, the package list, the theme and the agent overrides, the locally authored extensions, the skills, the package patch set with its applier and self test, the test rigs, and the rendered theme. The four bookkeeping keys pi rewrites into `agent/settings.json` ride along in occasional diffs, because pi reads one settings file per scope and offers no include to put them elsewhere |
 | `.local/pi/foreman/` | two protocol documents for a supervised pi run |
 | shell and identity | `.zshrc`, `.zshenv`, `.bashrc`, `.bash_profile`, `.bash_logout`, `.gitconfig`, `.tmux.conf`, `.gtkrc-2.0` |
@@ -231,7 +231,7 @@ under `~/.pi/` beyond the narrow config paths above, which excludes `auth.json`,
 the sessions, the npm package tree, the canon store and the tariff table;
 machine state under `~/.local/state/` and `~/.local/share/`; caches, shell
 history, browser profiles; and the shell's own project tree, a separate
-repository, whose unit files and promptd clients are installed by its `setup.sh`.
+repository, whose unit files, promptd clients and helper links are installed by its `setup.sh`.
 
 Four files a running program owns go with that state rather than with the
 configuration, each with the moment its writer leaves in it: TLPUI's window
@@ -490,7 +490,7 @@ export GIT_DIR="$HOME/.dotfiles.git" GIT_WORK_TREE="$HOME"
 | `restore-rehearsal` | a bare clone into a scratch `HOME` really does rebuild the tracked set, with every symlink carrying its committed target and a quiet `status` |
 | `installer` | the installer's promises hold against a scratch home, and `./install.sh` reaches the installer it names |
 | `portability` | no tracked file names a home, a checkout path or a runtime directory a reader would not have |
-| `boundary` | the fourteen paths the shell's own `setup.sh` installs are not tracked here |
+| `boundary` | the sixteen shell-owned paths (units, promptd clients and helper links) are not tracked here |
 | `palette` | every carrier is current, against the pinned palette |
 
 The tool versions are pinned and their tarballs checked against a digest, so the

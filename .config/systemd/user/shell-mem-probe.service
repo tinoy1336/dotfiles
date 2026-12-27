@@ -7,4 +7,4 @@ Description=Sample the TINSHELL shell's memory (one line)
 
 [Service]
 Type=oneshot
-ExecStart=%h/.local/bin/shell-mem-probe
+ExecStart=%h/.local/bin/tinshell-perf probe
