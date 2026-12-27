@@ -152,11 +152,16 @@
 /.local/*
 !/.local/bin/
 /.local/bin/__pycache__/
-# these three are absolute symlinks into the shell's own tree; that tree's
-# setup.sh recreates them, so the links themselves are not committed
+# these are absolute symlinks into the shell's own tree; that tree's setup.sh
+# recreates them, so the links themselves are not committed
 /.local/bin/tinshell-host
 /.local/bin/tinshell-route
 /.local/bin/tinshell-mode
+/.local/bin/tinshell-boot
+/.local/bin/tinshell-ensure-screengrab
+/.local/bin/tinshell-notify-failed
+/.local/bin/tinshell-rebuild-restart
+/.local/bin/tinshell-restart-shell
 # the promptd clients are the shell's own code: their sources live in that
 # tree's apps/promptd/clients/ and its setup.sh links them into this directory
 # under the names below, so the files here are not committed
