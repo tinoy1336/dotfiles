@@ -1,0 +1,25 @@
+# tablet-kbd-backlight.service — turn the keyboard backlight off while the
+# convertible is in tablet mode and restore the previous laptop brightness.
+#
+# The listener watches the Asus WMI SW_TABLET_MODE input switch (event evdev)
+# with the same accelerometer tilt latch as auto-rotate, so a portrait turn in
+# laptop mode does not count as tablet mode. The LED sysfs brightness is root
+# owned, so writes go through sysfs when writable and otherwise through asusctl
+# (asusd writes the value as root over the system bus).
+
+[Unit]
+Description=Keyboard backlight off in tablet mode and restored in laptop mode
+Documentation=file:/home/tinoy/.local/bin/tablet-kbd-backlight
+StartLimitIntervalSec=60
+StartLimitBurst=5
+
+[Service]
+Type=simple
+ExecStart=/home/tinoy/.local/bin/tablet-kbd-backlight
+Restart=on-failure
+RestartSec=5
+TimeoutStopSec=10
+NoNewPrivileges=yes
+
+[Install]
+WantedBy=default.target

@@ -1,0 +1,502 @@
+#!/usr/bin/env python3
+"""Disable the keyboard backlight in tablet mode and restore it in laptop mode.
+
+The Asus convertible's SW_TABLET_MODE switch is emitted by the "Asus WMI
+hotkeys" input device (asus_nb_wmi tablet_mode_sw=2). The raw switch also
+reads flipped while the machine is rotated to portrait, so the tablet latch
+matches auto-rotate: entering tablet requires the switch plus a tilted screen
+(accel_3d), debounced briefly; leaving requires the switch cleared and the
+screen back to landscape-upright.
+
+The switch is read through blocking evdev events with a signal-aware wake pipe;
+there is no periodic poll while the machine sits in laptop mode. The keyboard
+backlight is `/sys/class/leds/asus::kbd_backlight/brightness`, which is root
+owned on this machine, so writes go through sysfs when writable and otherwise
+through `asusctl leds set` (asusd writes the sysfs value as root over the
+system bus).
+
+State is kept in `$XDG_RUNTIME_DIR/tablet-kbd-backlight.state` so a service
+restart while folded keeps the original brightness. A backlight already at 0
+is treated as no-op: nothing is saved and no write happens in either direction.
+Stop/exit while in tablet restores the saved on-state when one exists.
+"""
+
+import fcntl
+import os
+import re
+import shutil
+import signal
+import struct
+import subprocess
+import sys
+import time
+
+SWITCH_IOCTL = 0x8010451B  # EVIOCGSW(SIZE=16)
+SW_TABLET_MODE_BIT = 0x2
+EV_SW = 0x05
+SW_TABLET_MODE = 0x01
+INPUT_EVENT = struct.Struct("@llHHi")
+INPUT_DEVICES = "/proc/bus/input/devices"
+IIO_DIR = "/sys/bus/iio/devices"
+DEFAULT_LED_DIR = "/sys/class/leds/asus::kbd_backlight"
+DEFAULT_ACCEL_NAME = "accel_3d"
+LEVEL_NAMES = {0: "off", 1: "low", 2: "med", 3: "high"}
+
+
+def log(message):
+    print(f"[tablet-kbd-backlight] {message}", flush=True)
+
+
+def env_path(name):
+    value = os.environ.get(name)
+    return value if value else None
+
+
+def find_switch_device():
+    override = env_path("TABLET_KBD_SWITCH")
+    if override:
+        return override if os.path.exists(override) else None
+    block = []
+    try:
+        with open(INPUT_DEVICES) as handle:
+            for line in handle:
+                line = line.rstrip("\n")
+                if line.startswith("N: Name="):
+                    block = [line]
+                else:
+                    block.append(line)
+                if line.startswith("H: Handlers=") and any(
+                    "Asus WMI hotkeys" in entry for entry in block
+                ):
+                    match = re.search(r"event\d+", line)
+                    if match:
+                        return "/dev/input/" + match.group(0)
+    except OSError:
+        return None
+    return None
+
+
+def find_accel_device():
+    override = env_path("TABLET_KBD_ACCEL")
+    if override:
+        return override
+    try:
+        names = sorted(os.listdir(IIO_DIR))
+    except OSError:
+        return None
+    for name in names:
+        candidate = os.path.join(IIO_DIR, name)
+        try:
+            with open(os.path.join(candidate, "name")) as handle:
+                if handle.read().strip() == DEFAULT_ACCEL_NAME:
+                    return candidate
+        except OSError:
+            continue
+    for name in names:
+        candidate = os.path.join(IIO_DIR, name)
+        if os.path.exists(os.path.join(candidate, "in_accel_x_raw")):
+            return candidate
+    return None
+
+
+def led_dir():
+    return env_path("TABLET_KBD_LED_DIR") or DEFAULT_LED_DIR
+
+
+def state_file():
+    override = env_path("TABLET_KBD_STATE")
+    if override:
+        return override
+    runtime = env_path("XDG_RUNTIME_DIR") or os.path.join(
+        "/run/user", str(os.getuid())
+    )
+    return os.path.join(runtime, "tablet-kbd-backlight.state")
+
+
+def read_brightness():
+    path = os.path.join(led_dir(), "brightness")
+    try:
+        with open(path) as handle:
+            text = handle.read().strip()
+        return int(text)
+    except (OSError, ValueError) as error:
+        log(f"cannot read backlight brightness {path}: {error}")
+        return None
+
+
+def asusctl_level(value):
+    if value in LEVEL_NAMES:
+        return LEVEL_NAMES[value]
+    return None
+
+
+def write_brightness(value):
+    path = os.path.join(led_dir(), "brightness")
+    try:
+        with open(path, "w") as handle:
+            handle.write(f"{value}\n")
+        return True
+    except PermissionError:
+        pass
+    except OSError as error:
+        log(f"sysfs backlight write failed ({path}): {error}")
+        return False
+    level = asusctl_level(value)
+    if level is None:
+        log(f"no asusctl level for brightness {value}; cannot write")
+        return False
+    command = env_path("TABLET_KBD_ASUSCTL") or shutil.which("asusctl")
+    if not command:
+        log(
+            f"backlight is not user-writable ({path}) and asusctl is unavailable"
+        )
+        return False
+    try:
+        result = subprocess.run(
+            [command, "leds", "set", level],
+            capture_output=True,
+            text=True,
+            timeout=5,
+            check=False,
+        )
+    except (OSError, subprocess.SubprocessError) as error:
+        log(f"asusctl backlight write failed: {error}")
+        return False
+    if result.returncode != 0:
+        detail = (result.stderr or result.stdout or "").strip()
+        log(f"asusctl leds set {level} failed ({result.returncode}): {detail}")
+        return False
+    return True
+
+
+def load_saved():
+    path = state_file()
+    try:
+        with open(path) as handle:
+            text = handle.read().strip()
+    except FileNotFoundError:
+        return None
+    except OSError as error:
+        log(f"cannot read saved backlight state {path}: {error}")
+        return None
+    try:
+        value = int(text)
+    except ValueError:
+        log(f"ignoring invalid saved backlight state in {path}: {text!r}")
+        clear_saved()
+        return None
+    if value <= 0:
+        clear_saved()
+        return None
+    return value
+
+
+def save_saved(value):
+    if value <= 0:
+        clear_saved()
+        return True
+    path = state_file()
+    directory = os.path.dirname(path) or "."
+    temp = f"{path}.tmp-{os.getpid()}"
+    try:
+        os.makedirs(directory, exist_ok=True)
+        fd = os.open(temp, os.O_WRONLY | os.O_CREAT | os.O_TRUNC, 0o600)
+        with os.fdopen(fd, "w") as handle:
+            handle.write(f"{value}\n")
+            handle.flush()
+            os.fsync(handle.fileno())
+        os.replace(temp, path)
+        return True
+    except OSError as error:
+        log(f"cannot save backlight state {path}: {error}")
+        try:
+            os.unlink(temp)
+        except OSError:
+            pass
+        return False
+
+
+def clear_saved():
+    try:
+        os.unlink(state_file())
+    except FileNotFoundError:
+        pass
+    except OSError as error:
+        log(f"cannot clear saved backlight state: {error}")
+
+
+def read_initial_switch(fd):
+    override = env_path("TABLET_KBD_INITIAL_SWITCH")
+    if override is not None:
+        return override.strip().lower() in ("1", "true", "yes", "on", "tablet")
+    try:
+        buf = fcntl.ioctl(fd, SWITCH_IOCTL, b"\0" * 16)
+        bits = struct.unpack("I", buf[:4])[0]
+        return bool(bits & SW_TABLET_MODE_BIT)
+    except OSError as error:
+        log(f"cannot read initial tablet switch state: {error}")
+        return False
+
+
+class Listener:
+    def __init__(self, switch_path, switch_fd, accel_path):
+        self.switch_path = switch_path
+        self.switch_fd = switch_fd
+        self.accel_path = accel_path
+        self.accel_warned = False
+        self.switch_on = False
+        self.latched = False
+        self.pending_until = None
+        self.debounce = float(os.environ.get("TABLET_KBD_DEBOUNCE", "0.5"))
+        self.pending_poll = float(os.environ.get("TABLET_KBD_POLL", "0.5"))
+
+    def accel_state(self):
+        if not self.accel_path:
+            if not self.accel_warned:
+                self.accel_warned = True
+                log("accelerometer not found; using the raw tablet switch")
+            return None
+        try:
+            with open(os.path.join(self.accel_path, "in_accel_x_raw")) as fx:
+                x = int(fx.read().strip())
+            with open(os.path.join(self.accel_path, "in_accel_y_raw")) as fy:
+                y = int(fy.read().strip())
+            with open(os.path.join(self.accel_path, "in_accel_z_raw")) as fz:
+                z = int(fz.read().strip())
+        except (OSError, ValueError) as error:
+            if not self.accel_warned:
+                self.accel_warned = True
+                log(f"accelerometer unreadable ({error}); using the raw tablet switch")
+            return None
+        magnitude = (x * x + y * y + z * z) ** 0.5
+        if magnitude <= 5:
+            return None
+        return (abs(z) / magnitude > 0.5, abs(y) / magnitude > 0.7 and abs(z) / magnitude < 0.5)
+
+    def enter_tablet(self):
+        current = read_brightness()
+        if current is None:
+            log("tablet mode entered but backlight state is unreadable")
+            return
+        if current == 0:
+            clear_saved()
+            log("tablet mode entered; backlight already off (no write)")
+            return
+        if not save_saved(current):
+            log("tablet mode entered but saved state could not be written; leaving backlight on")
+            return
+        if write_brightness(0):
+            log(f"tablet mode entered; saved brightness {current}, backlight off")
+        else:
+            log(f"tablet mode entered; saved brightness {current}, backlight off write failed")
+
+    def leave_tablet(self):
+        saved = load_saved()
+        if saved is None:
+            clear_saved()
+            log("laptop mode restored; no previous on-state to restore (backlight stays off)")
+            return
+        if write_brightness(saved):
+            clear_saved()
+            log(f"laptop mode restored; backlight restored to {saved}")
+        else:
+            log(f"laptop mode restored; restoring brightness {saved} failed (saved state kept)")
+
+    def apply_initial(self):
+        self.switch_on = read_initial_switch(self.switch_fd)
+        accel = self.accel_state()
+        if accel is None:
+            tilted, upright = True, True
+        else:
+            tilted, upright = accel
+        device = self.accel_path or "none"
+        log(
+            f"switch={self.switch_path or 'missing'} accel={device} "
+            f"led={os.path.join(led_dir(), 'brightness')} initial_switch={int(self.switch_on)}"
+        )
+        if self.switch_on and tilted:
+            self.latched = True
+            current = read_brightness()
+            saved = load_saved()
+            if current is None:
+                return
+            if current == 0:
+                if saved is None:
+                    clear_saved()
+                log("initial tablet state; backlight already off (no write)")
+                return
+            if saved is None and not save_saved(current):
+                log("initial tablet state but saved state could not be written; leaving backlight on")
+                return
+            if write_brightness(0):
+                log(f"initial tablet state; saved brightness {saved or current}, backlight off")
+            else:
+                log("initial tablet state; backlight off write failed")
+            return
+        # Initial laptop mode: restore a pending saved state left by a crash
+        # while tablet, otherwise leave the backlight untouched.
+        saved = load_saved()
+        if saved is not None:
+            if write_brightness(saved):
+                clear_saved()
+                log(f"initial laptop state; restored pending brightness {saved}")
+            else:
+                log(f"initial laptop state; restoring pending brightness {saved} failed")
+        else:
+            log("initial laptop state; backlight untouched")
+
+    def evaluate(self, now, initial=False):
+        accel = self.accel_state()
+        if accel is None:
+            tilted, upright = True, True
+        else:
+            tilted, upright = accel
+        if self.latched:
+            if not self.switch_on and upright:
+                self.latched = False
+                self.pending_until = None
+                self.leave_tablet()
+            return
+        if self.switch_on and tilted:
+            if initial or self.debounce <= 0:
+                self.latched = True
+                self.pending_until = None
+                self.enter_tablet()
+                return
+            if self.pending_until is None:
+                self.pending_until = now + self.debounce
+                log(f"tablet switch pending for {self.debounce:.2f}s")
+            elif now >= self.pending_until:
+                self.latched = True
+                self.pending_until = None
+                self.enter_tablet()
+            return
+        if self.pending_until is not None:
+            self.pending_until = None
+            log("tablet switch canceled before debounce elapsed")
+
+    def timeout(self):
+        now = time.monotonic()
+        if self.pending_until is not None:
+            return max(0.0, self.pending_until - now)
+        if self.switch_on and not self.latched:
+            return self.pending_poll
+        if self.latched and not self.switch_on:
+            return self.pending_poll
+        return None
+
+    def stop(self):
+        if self.latched:
+            saved = load_saved()
+            if saved is not None:
+                if write_brightness(saved):
+                    clear_saved()
+                    log(f"service stopped in tablet mode; restored brightness {saved}")
+                else:
+                    log(f"service stopped in tablet mode; restoring brightness {saved} failed")
+            else:
+                log("service stopped in tablet mode; backlight was already off (no write)")
+
+
+def parse_events(buffer):
+    events = []
+    while len(buffer) >= INPUT_EVENT.size:
+        _sec, _usec, kind, code, value = INPUT_EVENT.unpack_from(buffer)
+        buffer = buffer[INPUT_EVENT.size :]
+        if kind == EV_SW and code == SW_TABLET_MODE:
+            events.append(bool(value))
+    return buffer, events
+
+
+def main():
+    for arg in sys.argv[1:]:
+        if arg in ("-h", "--help"):
+            print("usage: tablet-kbd-backlight    (no options; runs the tablet keyboard backlight watcher)")
+            return 0
+        print(
+            f"tablet-kbd-backlight: unknown argument '{arg}' — this script takes no options",
+            file=sys.stderr,
+        )
+        return 2
+
+    switch_path = find_switch_device()
+    if not switch_path:
+        log("no Asus WMI tablet switch input device found; nothing to watch")
+        return 1
+    try:
+        switch_fd = os.open(switch_path, os.O_RDONLY | os.O_NONBLOCK)
+    except OSError as error:
+        log(f"cannot open tablet switch {switch_path}: {error}")
+        return 1
+    accel_path = find_accel_device()
+    listener = Listener(switch_path, switch_fd, accel_path)
+
+    wake_r, wake_w = os.pipe()
+    os.set_blocking(wake_w, False)
+    os.set_blocking(wake_r, False)
+    stop = {"requested": False}
+
+    def on_signal(signum, _frame):
+        stop["requested"] = True
+
+    signal.signal(signal.SIGTERM, on_signal)
+    signal.signal(signal.SIGINT, on_signal)
+    signal.set_wakeup_fd(wake_w, warn_on_full_buffer=False)
+
+    try:
+        listener.apply_initial()
+        listener.evaluate(time.monotonic(), initial=True)
+        buffer = b""
+        import select
+
+        while not stop["requested"]:
+            watchers = [switch_fd, wake_r]
+            timeout = listener.timeout()
+            try:
+                ready, _, _ = select.select(watchers, [], [], timeout)
+            except InterruptedError:
+                continue
+            if wake_r in ready:
+                try:
+                    os.read(wake_r, 256)
+                except OSError:
+                    pass
+            if stop["requested"]:
+                break
+            if switch_fd in ready:
+                try:
+                    chunk = os.read(switch_fd, INPUT_EVENT.size * 64)
+                except BlockingIOError:
+                    chunk = b""
+                if chunk:
+                    buffer, events = parse_events(buffer + chunk)
+                    for state in events:
+                        if state == listener.switch_on:
+                            continue
+                        listener.switch_on = state
+                        log(f"tablet switch={'on' if state else 'off'}")
+                        listener.evaluate(time.monotonic())
+                else:
+                    log("tablet switch device closed; exiting")
+                    break
+            listener.evaluate(time.monotonic())
+    finally:
+        listener.stop()
+        try:
+            os.close(switch_fd)
+        except OSError:
+            pass
+        try:
+            os.close(wake_r)
+        except OSError:
+            pass
+        try:
+            os.close(wake_w)
+        except OSError:
+            pass
+        signal.set_wakeup_fd(-1)
+    return 0
+
+
+if __name__ == "__main__":
+    raise SystemExit(main())
