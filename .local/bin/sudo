@@ -1,47 +1,167 @@
 #!/usr/bin/env bash
 # sudo shim for hyprpm.
 #
-# hyprpm unconditionally shells out to "sudo <cmd> ... /var/cache/hyprpm/..."
-# for its cache operations (mkdir/rm/cp on headersRoot, plugin builds, state),
-# which fails in any non-interactive context even though the cache tree is
-# user-owned. hyprpm also refuses to run as root itself, so real sudo is not an
-# option. This shim runs those cache-path commands directly (as tinoy — the
-# tree is user-owned, no root needed) and passes EVERYTHING else through to
-# the real sudo unchanged.
+# hyprpm refuses to run as superuser and still reaches for the first superuser
+# binary on PATH (sudo, doas, run0) for the handful of steps that never need
+# root: the header cache under /var/cache/hyprpm and the build tree under
+# $XDG_RUNTIME_DIR/hyprpm both belong to the user running it.
 #
-# Safety: the only altered behavior is commands whose final argument lies
-# under /var/cache/hyprpm — a user-owned cache dir. All other sudo usage
-# (including -n probes, -A askpass flows, interactive prompts) is untouched.
-# Note: sudo applies umask 022 to commands it runs; hyprpm's own umask is
-# 077 (state files land as 600 otherwise). Match that here.
-# `${!#}` reads the last argument. The slice form it replaces is an array
-# expansion inside [[ ]], where the elements concatenate rather than one of them
-# being the subject of the comparison.
-if [ $# -ge 2 ] && [[ "${!#}" == /var/cache/hyprpm/* ]]; then
-    umask 022
-    # hyprpm installs cache files with -o 0 -g 0 (root ownership); run as tinoy
-    # that chown fails (EPERM). The cache tree is user-owned — strip the
-    # ownership flags and install as tinoy.
-    if [ "$1" = "install" ]; then
-        args=()
-        skip=0
-        for a in "${@:2}"; do
-            if [ "$skip" = "1" ]; then skip=0; continue; fi
-            case "$a" in
-                -o|-g) skip=1 ;;
-                *) args+=("$a") ;;
+# This shim runs exactly those steps as the invoking user and passes every other
+# superuser call to /usr/bin/sudo unchanged:
+#
+#   echo hyprland                        (cacheSudo)
+#   mkdir -p -m <mode> <path>            (root::createDirectory)
+#   rm -fr <path>                        (root::removeRecursive)
+#   install -m<mode> -o 0 -g 0 <src> <dst>   (root::install)
+#   /bin/sh -c "make -C '<dir>' PREFIX='<hdr>' installheaders && chmod …"
+#
+# A call is accepted only when every operand resolves inside a hyprpm cache root,
+# and the shell-string form only when the whole string is character for character
+# the chain hyprpm builds; the shim then runs its own copy of that chain rather
+# than the caller's text. Anything else goes to the real sudo and prompts, so a
+# shape that stops matching fails loudly instead of running unprivileged.
+#
+# The commands are invoked by absolute path, never through PATH: this file is
+# first in PATH, and the same reasoning that keeps a superuser binary out of it
+# keeps a stray mkdir out of it too. No branch here gains privilege — the
+# commands run as the caller either way — so this narrows what the shim alters
+# and is not a security boundary.
+set -u
+
+ID=/usr/bin/id
+REALPATH=/usr/bin/realpath
+SUDO=/usr/bin/sudo
+MKDIR=/usr/bin/mkdir
+RM=/usr/bin/rm
+INSTALL=/usr/bin/install
+ECHO=/usr/bin/echo
+SH=/bin/sh
+
+if [ ! -x "$SUDO" ]; then
+    printf 'sudo shim: %s is missing or not executable — every sudo on this machine depends on it\n' "$SUDO" >&2
+    exit 127
+fi
+
+# The cache roots are fixed paths, not environment values: XDG_RUNTIME_DIR is
+# set by whoever runs the command, so deriving a trusted root from it would let a
+# caller nominate any directory as trusted. Canonicalised once, so a symlinked
+# root compares equal to the paths resolved under it.
+uid=$("$ID" -u)
+cache_roots=()
+for root in /var/cache/hyprpm "/run/user/$uid/hyprpm"; do
+    root=$("$REALPATH" -m -- "$root" 2>/dev/null || printf '%s' "$root")
+    cache_roots+=("$root/")
+done
+
+# A path is cached when it is absolute, carries no parent-directory segment, and
+# resolves under one of the roots. Resolution follows symlinks, so a link out of
+# the cache is refused.
+in_cache() {
+    local path="$1" root resolved
+    case "$path" in
+    /*) ;;
+    *) return 1 ;;
+    esac
+    case "$path" in
+    *"/../"* | *"/.." | "..") return 1 ;;
+    esac
+    resolved=$("$REALPATH" -m -- "$path" 2>/dev/null) || return 1
+    for root in "${cache_roots[@]}"; do
+        # The root itself is not an operand: the shim's job is the trees under it.
+        [ "$resolved" = "${root%/}" ] && continue
+        case "$resolved/" in
+        "$root"*) return 0 ;;
+        esac
+    done
+    return 1
+}
+
+# Every operand has to be cached, not merely the last one: rm and mkdir take any
+# number of them, and a check on the final argument would let the rest through.
+operands_cached() {
+    local skip=0 arg
+    shift # the command word
+    for arg in "$@"; do
+        if [ "$skip" = 1 ]; then
+            skip=0
+            continue
+        fi
+        case "$arg" in
+        -m | --mode | -o | --owner | -g | --group | -t | --target) skip=1 ;;
+        -*) ;;
+        *) in_cache "$arg" || return 1 ;;
+        esac
+    done
+    return 0
+}
+
+# hyprpm's header install, exactly as root::runAsSuperuserUnsafe builds it out of
+# the build directory and the headers root. Kept as one function so the check and
+# the run are the same string.
+header_chain() {
+    printf "make -C '%s' PREFIX='%s' installheaders && chmod -R 644 '%s' && find '%s' -type d -exec chmod a+x {} \\;" "$1" "$2" "$2" "$2"
+}
+
+# cacheSudo. It exists to warm the sudo timestamp; running it as the user is the
+# same no-op and cannot prompt in a non-interactive run.
+if [ $# -eq 2 ] && [ "$1" = echo ] && [ "$2" = hyprland ]; then
+    exec "$ECHO" hyprland
+fi
+
+# The direct calls. Each runs only when a tool by that name is what it claims and
+# every operand sits in the cache.
+if [ $# -ge 2 ]; then
+    if [ "$1" = mkdir ] || [ "$1" = rm ] || [ "$1" = install ]; then
+        if operands_cached "$@"; then
+            umask 022
+            case "$1" in
+            mkdir) exec "$MKDIR" "${@:2}" ;;
+            rm) exec "$RM" "${@:2}" ;;
+            install)
+                # hyprpm installs with -o 0 -g 0 (root ownership), which fails as
+                # the user with EPERM. The cache tree is user-owned, so the
+                # ownership flags come out and everything else is passed through.
+                args=()
+                skip=0
+                for arg in "${@:2}"; do
+                    if [ "$skip" = 1 ]; then
+                        skip=0
+                        continue
+                    fi
+                    case "$arg" in
+                    -o | --owner | -g | --group) skip=1 ;;
+                    -o* | -g* | --owner=* | --group=*) ;;
+                    *) args+=("$arg") ;;
+                    esac
+                done
+                exec "$INSTALL" "${args[@]}"
+                ;;
             esac
-        done
-        exec install "${args[@]}"
+        fi
     fi
-    exec "$@"
 fi
-# hyprpm header/plugin installs: "sudo /bin/sh -c \"make -C '<builddir>' install\""
-# where the build dir lives under /run/user/<uid>/hyprpm or /var/cache/hyprpm
-# (both user-owned; the install prefix is the user-owned headersRoot). Run
-# directly as tinoy.
-if [ "$1" = "/bin/sh" ] && [ "$2" = "-c" ] && [[ "$3" == *hyprpm* ]]; then
-    umask 022
-    exec "$@"
+
+# The header install arrives as one shell string. Only the exact chain hyprpm
+# builds is accepted, and the chain is rebuilt here from its two paths rather
+# than taken from the caller: text appended after the chain no longer matches,
+# and nothing outside the cache can be named.
+if [ $# -eq 3 ] && [ "$1" = "$SH" ] && [ "$2" = "-c" ]; then
+    cmd=$3
+    case "$cmd" in
+    "make -C '"*)
+        rest=${cmd#make -C \'}
+        dir=${rest%%\'*}
+        rest=${rest#*\' PREFIX=\'}
+        hdr=${rest%%\'*}
+        if [ -n "$dir" ] && [ -n "$hdr" ] && in_cache "$dir" && in_cache "$hdr"; then
+            chain=$(header_chain "$dir" "$hdr")
+            if [ "$cmd" = "$chain" ]; then
+                umask 022
+                exec "$SH" -c "$chain"
+            fi
+        fi
+        ;;
+    esac
 fi
-exec /usr/bin/sudo "$@"
+
+exec "$SUDO" "$@"

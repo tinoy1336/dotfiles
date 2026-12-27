@@ -70,5 +70,7 @@ run_probe "cli-keys-probe" CLI_KEYS_PROBE_TOOL \
 	"$root/.local/bin/cli-keys-probe" "$root/.local/bin/cli-keys"
 run_probe "inject-probe" INJECT_PROBE_TOOL \
 	"$root/.local/bin/inject-probe" "$root/.local/bin/inject"
+run_probe "sudo-shim-probe" SUDO_SHIM_PROBE_TOOL \
+	"$root/.github/scripts/sudo-shim-probe.sh" "$root/.local/bin/sudo"
 
 echo "probes: $ran probe(s) passed"
