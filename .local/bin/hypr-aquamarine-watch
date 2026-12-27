@@ -1,0 +1,149 @@
+#!/usr/bin/env bash
+# hypr-aquamarine-watch — raise a sticky notification once the installed
+# aquamarine carries the cursor-plane fix, so the SUPER+SHIFT+M re-arm bind,
+# its script and the canon entry can all come out.
+#
+# The bug: aquamarine 0.16.0 accepts a cursor buffer, then drops it on every
+# atomic commit at TRACE level while reporting success, so the compositor never
+# falls back to a software cursor and the pointer stops being drawn while it
+# still moves and clicks. Upstream is hyprwm/aquamarine#511; PR #499 (commit
+# d2aca07, merged 2026-11-16) removes the trigger by skipping modifiers already
+# in the plane format list.
+#
+# Whether a release carries it is decided by ancestry, not by a version number
+# guess: the fix commit is compared against each release tag through the GitHub
+# compare API, and the SMALLEST tag that contains it becomes the floor the
+# installed package has to reach. The answer is cached against both the
+# installed version and the newest tag, so the network is only touched when one
+# of those moves.
+#
+# The notification is critical on purpose: the daemon ignores client timeouts,
+# and critical is the tier that waits for a click, which is what makes removal
+# work impossible to miss on a machine updated now and then.
+#
+# Flags:
+#   --dry-run   decide and print, never notify
+set -euo pipefail
+
+FIX_COMMIT=d2aca076f2b1938347bb42ed972b01e3e24ce5d3
+FIX_PR=499
+
+dry_run=0
+case "${1:-}" in
+  --dry-run) dry_run=1 ;;
+  '') ;;
+  *)
+    echo "usage: hypr-aquamarine-watch [--dry-run]" >&2
+    exit 2
+    ;;
+esac
+
+state_dir="${XDG_STATE_HOME:-$HOME/.local/state}/hypr-aquamarine-watch"
+state_file="$state_dir/state"
+
+log() { printf '%s\n' "$*"; }
+
+installed_pkg=$(pacman -Q aquamarine 2>/dev/null) || {
+  log "aquamarine is not installed, nothing to check"
+  exit 0
+}
+installed_version=${installed_pkg#* }
+installed_version=${installed_version%-*}
+
+mkdir -p "$state_dir"
+checked_version=''
+checked_tag=''
+notified_version=''
+if [ -f "$state_file" ]; then
+  # shellcheck disable=SC1090
+  . "$state_file"
+fi
+
+tags_json=$(curl -fsS --max-time 25 \
+  "https://api.github.com/repos/hyprwm/aquamarine/tags?per_page=30" 2>/dev/null) || {
+  log "could not read upstream tags (offline or rate limited), will retry"
+  exit 0
+}
+newest_tag=$(printf '%s' "$tags_json" | jq -r '.[].name' | head -n 1)
+
+if [ "$installed_version" = "$checked_version" ] && [ "$newest_tag" = "$checked_tag" ]; then
+  log "installed $installed_version against newest tag $newest_tag already checked"
+  exit 0
+fi
+
+# Smallest release tag that contains the fix. A tag list is a chain, so the
+# newest tag decides whether ANY release carries it: if the newest is behind the
+# fix commit, nothing older can be ahead of it and the walk is skipped entirely.
+# That keeps the steady state to one request per run.
+newest_sha=$(printf '%s' "$tags_json" | jq -r '.[0].commit.sha')
+newest_status=$(curl -fsS --max-time 25 \
+  "https://api.github.com/repos/hyprwm/aquamarine/compare/$FIX_COMMIT...$newest_sha" 2>/dev/null |
+  jq -r '.status // empty') || newest_status=''
+case "$newest_status" in
+  ahead | identical) ;;
+  behind | diverged| '')
+    printf 'checked_version=%s\nchecked_tag=%s\nnotified_version=%s\n' \
+      "$installed_version" "$newest_tag" "$notified_version" >"$state_file"
+    if [ -z "$newest_status" ]; then
+      log "could not compare $newest_tag with the fix commit, will retry"
+    else
+      log "no release tag carries PR $FIX_PR yet (newest is $newest_tag)"
+    fi
+    exit 0
+    ;;
+  *)
+    log "unexpected compare status '$newest_status' for $newest_tag, will retry"
+    exit 0
+    ;;
+esac
+
+fixed_floor=''
+for tag in $(printf '%s' "$tags_json" | jq -r '.[] | .name + " " + .commit.sha' |
+  sort -k1,1V | awk '{print $1 ":" $2}'); do
+  name=${tag%%:*}
+  sha=${tag#*:}
+  status=$(curl -fsS --max-time 25 \
+    "https://api.github.com/repos/hyprwm/aquamarine/compare/$FIX_COMMIT...$sha" 2>/dev/null |
+    jq -r '.status // empty') || status=''
+  case "$status" in
+    ahead | identical)
+      fixed_floor=${name#v}
+      break
+      ;;
+    behind | diverged) ;;
+    *)
+      log "unexpected compare status '$status' for $name, will retry"
+      exit 0
+      ;;
+  esac
+done
+
+printf 'checked_version=%s\nchecked_tag=%s\nnotified_version=%s\n' \
+  "$installed_version" "$newest_tag" "$notified_version" >"$state_file"
+
+if [ -z "$fixed_floor" ]; then
+  log "no release tag carries PR $FIX_PR yet (newest is $newest_tag)"
+  exit 0
+fi
+if [ "$(vercmp "$installed_version" "$fixed_floor")" -lt 0 ]; then
+  log "installed aquamarine $installed_version predates the first fixed release $fixed_floor"
+  exit 0
+fi
+
+if [ "$notified_version" = "$installed_version" ]; then
+  log "installed aquamarine $installed_version carries the fix, already notified"
+  exit 0
+fi
+
+msg="aquamarine $installed_version contains the cursor-plane fix (PR $FIX_PR, first fixed release $fixed_floor).
+Remove the bandaids: the SUPER+SHIFT+M bind in hyprland.lua, ~/.local/bin/hypr-cursor-fix, this watcher (systemctl --user disable --now hypr-aquamarine-watch.timer) and the canon entry."
+
+if [ "$dry_run" -eq 1 ]; then
+  log "would notify: $msg"
+  exit 0
+fi
+
+notify-send -u critical -i dialog-information "aquamarine cursor fix is installed" "$msg"
+printf 'checked_version=%s\nchecked_tag=%s\nnotified_version=%s\n' \
+  "$installed_version" "$newest_tag" "$installed_version" >"$state_file"
+log "notified for aquamarine $installed_version"

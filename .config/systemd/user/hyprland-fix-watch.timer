@@ -1,0 +1,10 @@
+[Unit]
+Description=Run the Hyprland repaint-fix watcher at boot and every 6h
+
+[Timer]
+OnBootSec=2min
+OnUnitActiveSec=6h
+AccuracySec=1min
+
+[Install]
+WantedBy=timers.target

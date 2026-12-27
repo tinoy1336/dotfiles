@@ -1,0 +1,15 @@
+# Checks whether the installed aquamarine carries the cursor-plane fix
+# (upstream PR 499, commit d2aca07) and notifies once when it does. The
+# notification is critical so it waits for a click; everything it asks for is
+# removal work, so it retires with the register it is on.
+#
+# Driven by hypr-aquamarine-watch.timer: at boot and every 6h, which catches an
+# occasional `yup` without hooking the package manager.
+
+[Unit]
+Description=Watch for the aquamarine cursor-plane fix
+Documentation=https://github.com/hyprwm/aquamarine/pull/499
+
+[Service]
+Type=oneshot
+ExecStart=/home/tinoy/.local/bin/hypr-aquamarine-watch

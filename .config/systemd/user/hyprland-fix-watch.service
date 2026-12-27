@@ -1,0 +1,15 @@
+# Checks whether the installed Hyprland carries the session-reactivation
+# repaint fix (upstream PR 17158, commit a9a4585) and notifies once when it
+# does. The notification is critical so it waits for a click; everything it
+# asks for is removal work, so it retires with the register it is on.
+#
+# Driven by hyprland-fix-watch.timer: at boot and every 6h, which catches an
+# occasional `yup` without hooking the package manager.
+
+[Unit]
+Description=Watch for the Hyprland session-reactivation repaint fix
+Documentation=https://github.com/hyprwm/Hyprland/pull/17158
+
+[Service]
+Type=oneshot
+ExecStart=/home/tinoy/.local/bin/hyprland-fix-watch

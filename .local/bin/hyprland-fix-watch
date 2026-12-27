@@ -1,0 +1,113 @@
+#!/usr/bin/env bash
+# hyprland-fix-watch — raise a sticky notification once the installed Hyprland
+# carries the session-reactivation repaint fix, so the DPMS resume bandaid and
+# this watcher can both come out.
+#
+# The regression: commit 0aa7a84 dropped the frame request from the
+# session-reactivation handler, so after a resume or a VT switch nothing paints
+# until the cursor moves. Upstream PR 17158 ("monitor: repaint outputs when the
+# session is reactivated", commit a9a4585) puts the damage back, and it is
+# referenced by discussion 15590.
+#
+# Whether the running compositor carries it is decided by ancestry, not by a
+# version number: the project cuts patch releases from an older branch, so a
+# newer version can still lack a main-only fix. The installed build's commit is
+# compared against the fix commit through the GitHub compare API. Network is
+# only touched when the installed commit changes.
+#
+# The notification is critical on purpose. The daemon ignores client timeouts,
+# and critical is the tier that stays until it is clicked, which is what makes
+# this impossible to miss on a machine that is only updated now and then.
+#
+# Flags:
+#   --dry-run   decide and print, never notify
+set -euo pipefail
+
+FIX_COMMIT=a9a45851af5f40483966eca34789cf62a006329b
+FIX_PR=17158
+
+dry_run=0
+case "${1:-}" in
+  --dry-run) dry_run=1 ;;
+  '') ;;
+  *)
+    echo "usage: hyprland-fix-watch [--dry-run]" >&2
+    exit 2
+    ;;
+esac
+
+state_dir="${XDG_STATE_HOME:-$HOME/.local/state}/hyprland-fix-watch"
+state_file="$state_dir/state"
+
+log() { printf '%s\n' "$*"; }
+
+# Never let a missing compositor look like a verdict: no compositor, no check.
+version_out=$(hyprctl version 2>/dev/null) || {
+  log "no compositor reachable, nothing to check"
+  exit 0
+}
+
+installed_commit=$(printf '%s\n' "$version_out" |
+  sed -n 's/.* at commit \([0-9a-f]\{7,\}\).*/\1/p' | head -n 1)
+installed_tag=$(printf '%s\n' "$version_out" |
+  sed -n 's/^Tag: \([^,]*\).*/\1/p' | head -n 1)
+
+if [ -z "$installed_commit" ]; then
+  log "could not read the build commit out of: $(printf '%s' "$version_out" | head -n 1)"
+  exit 0
+fi
+
+mkdir -p "$state_dir"
+
+checked_commit=''
+notified_commit=''
+if [ -f "$state_file" ]; then
+  # shellcheck disable=SC1090
+  . "$state_file"
+fi
+
+if [ "$installed_commit" = "$checked_commit" ]; then
+  log "commit $installed_commit already checked, no new verdict to make"
+  exit 0
+fi
+
+api="https://api.github.com/repos/hyprwm/Hyprland/compare/$FIX_COMMIT...$installed_commit"
+if ! status=$(curl -fsS --max-time 25 "$api" | jq -r '.status // empty' 2>/dev/null); then
+  log "could not ask upstream about $installed_commit (offline or rate limited), will retry"
+  exit 0
+fi
+
+case "$status" in
+  ahead | identical) has_fix=1 ;;
+  behind | diverged) has_fix=0 ;;
+  *)
+    log "unexpected compare status '$status' for $installed_commit, will retry"
+    exit 0
+    ;;
+esac
+
+printf 'checked_commit=%s\nnotified_commit=%s\n' \
+  "$installed_commit" "$notified_commit" >"$state_file"
+
+if [ "$has_fix" -eq 0 ]; then
+  log "installed Hyprland $installed_tag ($installed_commit) does not carry the fix yet"
+  exit 0
+fi
+
+if [ "$notified_commit" = "$installed_commit" ]; then
+  log "installed Hyprland $installed_commit carries the fix, already notified"
+  exit 0
+fi
+
+msg="Hyprland $installed_tag ($installed_commit) contains the repaint fix (PR $FIX_PR).
+Remove the bandaids: the after_sleep_cmd line and the resume action in hypr-dpms, then this watcher (systemctl --user disable --now hyprland-fix-watch.timer) and the canon entry."
+
+if [ "$dry_run" -eq 1 ]; then
+  log "would notify: $msg"
+  exit 0
+fi
+
+notify-send -u critical -i dialog-information "Hyprland fix is installed" "$msg"
+printf 'checked_commit=%s\nnotified_commit=%s\n' \
+  "$installed_commit" "$installed_commit" >"$state_file"
+log "notified for Hyprland $installed_tag ($installed_commit)"
