@@ -77,10 +77,11 @@ patch -p1 --dry-run    -d <pkg> < <patch>   # "Reversed (or previously applied) 
 patch -p1 --dry-run -R -d <pkg> < <patch>   # "Unreversed patch detected!" = not applied
 ```
 
-`pre-patch/index.js.2.2.12` and `pre-patch/README.md.2.2.12` hold byte-identical copies of the
-files as packaged, for a full revert if a half-applied state ever needs undoing. Both are the
-bytes the package shipped for 2.2.12, which is what the `SHA256SUMS` the package ships names,
-so a reapplication after a restore starts from the same base the patch was written against.
+`pre-patch/index.js.2.2.25` and `pre-patch/README.md.2.2.25` hold byte-identical copies of
+the files as packaged for 2.2.25, for a full revert if a half-applied state ever needs
+undoing. Both match the hashes the package's own `SHA256SUMS` names for 2.2.25, so a
+reapplication after a restore starts from the same base the patch was written against.
+Older version copies stay in the same directory for rollback of an earlier install.
 
 ## When it takes effect
 

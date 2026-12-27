@@ -298,3 +298,91 @@ pi loads the package at session start, so the change appears in a NEW pi session
 already running keeps the module it loaded. This patch is registered in
 `../managed-patches.conf`, so `apply-patches.sh` restores it after a package rewrite — its
 markers name three files that the package already ships, so the applier needs no special case.
+
+# pi-subagents adoption-alias patch
+
+Carries a successor foreman's session ownership over an adopted crew. `fleet adopt` calls the
+new `adopt-session` RPC with the predecessor identities; the handler records a durable
+successor→predecessor alias in `$PI_SUBAGENTS_TEMP_ROOT/session-adoption-aliases.json`
+(default temp root when unset), then restores active adopted runs into the tracker so they
+appear in FleetView/inspector.
+
+Files touched: `src/runs/shared/run-ownership.js` (alias storage, `recordSessionAdoption`,
+`ownerSessionIds` union), `src/extension/rpc.js` (`adopt-session` method, calls restore
+and supervisor refresh), `src/runs/background/async-job-tracker.js`
+(`restoreAdoptedSessionJobs` registry), `src/intercom/native-supervisor-channel.js`
+(`requestMatchesOwner` consults the alias and run ownership for both
+orchestratorSessionId and recorded run owner, and `refreshSupervisorAfterAdoption`
+renews adopted pending request deadlines and polls immediately), `bundle/index.js`
+(loads `src/extension/index.js` so the source patches apply to the bundled package entry).
+
+Why the bundle redirect: npm loads `bundle/index.js`, whose hashed chunks would bypass
+the src patches (and change names every version). Pointing the entry at the shipped
+`src/extension/index.js` activates the same source the probes and fleet review.
+
+## Is it applied?
+
+    grep -c 'recordSessionAdoption' /home/tinoy/.pi/agent/npm/node_modules/pi-subagents/src/runs/shared/run-ownership.js
+    grep -c 'adopt-session' /home/tinoy/.pi/agent/npm/node_modules/pi-subagents/src/extension/rpc.js
+    grep -c 'restoreAdoptedSessionJobs' /home/tinoy/.pi/agent/npm/node_modules/pi-subagents/src/runs/background/async-job-tracker.js
+    grep -c 'refreshSupervisorAfterAdoption' /home/tinoy/.pi/agent/npm/node_modules/pi-subagents/src/intercom/native-supervisor-channel.js
+    grep -c '\.\./src/extension/index\.js' /home/tinoy/.pi/agent/npm/node_modules/pi-subagents/bundle/index.js
+
+## Offline check (no pi session, no model)
+
+    cd /home/tinoy/.pi/agent/npm/node_modules/pi-subagents && node /home/tinoy/.pi/agent/patches/pi-subagents/verify-adoption-alias.mjs
+
+Exercises the installed ownership module with a scratch temp root: alias write/read,
+transitive chain, merge, `ownerSessionIds`/`ownsRun`, plus source-marker checks for the
+RPC handler, tracker hook, supervisor ownership/deadline refresh and bundle redirect. 14 checks; exit 0 = pass.
+
+## When it takes effect
+
+pi loads the package at session start; a new succession session takes effect at its next
+`fleet adopt`. Registered in `../managed-patches.conf`; its pre-patch copies are
+`pre-patch/run-ownership.js.0.91.0`, `rpc.js.0.91.0`, `async-job-tracker.js.0.91.0`,
+`native-supervisor-channel.js.0.91.0` and `index.js.0.91.0` (the bundle entry). `pi-patch-apply.path` watches `bundle/` alongside
+the other patch target directories.
+
+# pi-subagents steering-notice-collapse patch
+
+A completed run emitted one stale steering failure notice per queued follow-up. The
+completion settlement marks every unconsumed steering target failed, so a worker that
+finished with several queued follow-ups woke the parent once per request with a notice
+about a run that was already done.
+
+Files touched: `src/runs/background/steering.js` and
+`src/runs/background/subagent-runner.js`.
+
+1. `steering.js` adds `collapseTerminalSteeringNotices(runId, outcome, notices)`. A single
+   request keeps its own notice; a batch becomes one notice naming the run, the outcome,
+   the count and up to five request ids.
+2. `subagent-runner.js` batches terminal steering notices while completion settles the
+   inbox and the status lifecycle, flushes one collapsed notice, then suppresses later
+   terminal notices for the same run. Notices for failures while the run is still running
+   keep their existing per-request behavior.
+
+## Is it applied?
+
+    grep -c 'collapseTerminalSteeringNotices' /home/tinoy/.pi/agent/npm/node_modules/pi-subagents/src/runs/background/steering.js
+    grep -c 'flushTerminalSteeringNotices'    /home/tinoy/.pi/agent/npm/node_modules/pi-subagents/src/runs/background/subagent-runner.js
+
+`1` / `2` = applied (the helper definition; the flush definition and its call site).
+
+## Offline check (no pi session, no model)
+
+    cd /home/tinoy/.pi/agent/npm/node_modules/pi-subagents && node /home/tinoy/.pi/agent/patches/pi-subagents/verify-steering-notice-collapse.mjs
+
+Loads the patched steering module through jiti and drives the collapse helper with
+synthetic terminal notices, then asserts the runner settlement ordering and the
+single-notice guard on the shipped bytes. `PI_SUBAGENTS_PKG=<dir>` drives another package
+tree; against a pre-patch tree the helper is absent. Exit code 0 = pass. Unset
+`PI_SUBAGENT_CHILD` when running this from inside a subagent.
+
+## When it takes effect
+
+pi loads the package at session start, so the change appears in a NEW pi session. This
+patch is registered in `../managed-patches.conf`; its pre-patch copy is
+`pre-patch/steering.js.0.91.0`. `pi-patch-apply.path` already watches
+`src/runs/background/`.
+

@@ -65,7 +65,12 @@ SEED_FILES=(
 	"$FIXTURES/pi-subagents/pre-patch/subagent-control.js.$SUB_SEED_VERSION"
 	"$FIXTURES/pi-subagents/pre-patch/execution.js.$SUB_SEED_VERSION"
 	"$FIXTURES/pi-subagents/pre-patch/subagent-runner.js.$SUB_SEED_VERSION"
+	"$FIXTURES/pi-subagents/pre-patch/steering.js.$SUB_SEED_VERSION"
 	"$FIXTURES/pi-subagents/pre-patch/worker.md.$SUB_SEED_VERSION"
+	"$FIXTURES/pi-subagents/pre-patch/run-ownership.js.$SUB_SEED_VERSION"
+	"$FIXTURES/pi-subagents/pre-patch/async-job-tracker.js.$SUB_SEED_VERSION"
+	"$FIXTURES/pi-subagents/pre-patch/index.js.$SUB_SEED_VERSION"
+	"$FIXTURES/pi-subagents/pre-patch/native-supervisor-channel.js.$SUB_SEED_VERSION"
 	"$FIXTURES/context-mode/pre-patch/index.js.$CONTEXT_SEED_VERSION"
 	"$FIXTURES/context-mode/pre-patch/README.md.$CONTEXT_SEED_VERSION"
 )
@@ -94,7 +99,7 @@ run_applier() { # manifest -> stdout captured by the caller
 # Entries scenario 2 mirrors, in the order the applier is to apply them. The list is
 # this test's coverage: every entry the manifest registers for a package named here
 # must appear, checked by the guard below.
-MIRROR_ENTRIES="rpiv-todo-external-refresh pi-subagents-label-display pi-subagents-worker-board-name pi-subagents-resume-label pi-subagents-pause-aware-control context-mode-hint-honesty"
+MIRROR_ENTRIES="rpiv-todo-external-refresh pi-subagents-label-display pi-subagents-worker-board-name pi-subagents-resume-label pi-subagents-pause-aware-control pi-subagents-adoption-alias pi-subagents-steering-notice-collapse context-mode-hint-honesty"
 
 manifest_field() { # entry-name field-number
 	awk -F'\t' -v n="$1" -v f="$2" '!/^#/ && $1 == n { print $f }' "$ROOT/managed-patches.conf"
@@ -156,7 +161,7 @@ fi
 mkdir -p "$WORK/mirror/@juicesharp/rpiv-todo" "$WORK/mirror/pi-subagents/src/extension" \
 	"$WORK/mirror/pi-subagents/src/runs/background" "$WORK/mirror/pi-subagents/src/runs/foreground" \
 	"$WORK/mirror/pi-subagents/src/runs/shared" "$WORK/mirror/pi-subagents/src/tui" "$WORK/mirror/pi-subagents/agents" \
-	"$WORK/mirror/context-mode/pi"
+	"$WORK/mirror/pi-subagents/bundle" "$WORK/mirror/pi-subagents/src/intercom" "$WORK/mirror/context-mode/pi"
 cp -p "$FIXTURES/rpiv-todo/pre-patch/index.ts.$TODO_SEED_VERSION" "$WORK/mirror/@juicesharp/rpiv-todo/index.ts"
 cp -p "$FIXTURES/pi-subagents/pre-patch/schemas.js.$SUB_SEED_VERSION" "$WORK/mirror/pi-subagents/src/extension/schemas.js"
 cp -p "$FIXTURES/pi-subagents/pre-patch/rpc.js.$SUB_SEED_VERSION" "$WORK/mirror/pi-subagents/src/extension/rpc.js"
@@ -165,7 +170,12 @@ cp -p "$FIXTURES/pi-subagents/pre-patch/render.js.$SUB_SEED_VERSION" "$WORK/mirr
 cp -p "$FIXTURES/pi-subagents/pre-patch/subagent-control.js.$SUB_SEED_VERSION" "$WORK/mirror/pi-subagents/src/runs/shared/subagent-control.js"
 cp -p "$FIXTURES/pi-subagents/pre-patch/execution.js.$SUB_SEED_VERSION" "$WORK/mirror/pi-subagents/src/runs/foreground/execution.js"
 cp -p "$FIXTURES/pi-subagents/pre-patch/subagent-runner.js.$SUB_SEED_VERSION" "$WORK/mirror/pi-subagents/src/runs/background/subagent-runner.js"
+cp -p "$FIXTURES/pi-subagents/pre-patch/steering.js.$SUB_SEED_VERSION" "$WORK/mirror/pi-subagents/src/runs/background/steering.js"
 cp -p "$FIXTURES/pi-subagents/pre-patch/worker.md.$SUB_SEED_VERSION" "$WORK/mirror/pi-subagents/agents/worker.md"
+cp -p "$FIXTURES/pi-subagents/pre-patch/run-ownership.js.$SUB_SEED_VERSION" "$WORK/mirror/pi-subagents/src/runs/shared/run-ownership.js"
+cp -p "$FIXTURES/pi-subagents/pre-patch/async-job-tracker.js.$SUB_SEED_VERSION" "$WORK/mirror/pi-subagents/src/runs/background/async-job-tracker.js"
+cp -p "$FIXTURES/pi-subagents/pre-patch/index.js.$SUB_SEED_VERSION" "$WORK/mirror/pi-subagents/bundle/index.js"
+cp -p "$FIXTURES/pi-subagents/pre-patch/native-supervisor-channel.js.$SUB_SEED_VERSION" "$WORK/mirror/pi-subagents/src/intercom/native-supervisor-channel.js"
 cp -p "$FIXTURES/context-mode/pre-patch/index.js.$CONTEXT_SEED_VERSION" "$WORK/mirror/context-mode/pi/index.js"
 cp -p "$FIXTURES/context-mode/pre-patch/README.md.$CONTEXT_SEED_VERSION" "$WORK/mirror/context-mode/README.md"
 cp -p "$TODO_PKG/package.json" "$WORK/mirror/@juicesharp/rpiv-todo/package.json"
@@ -208,8 +218,13 @@ for pair in \
 	"$WORK/mirror/pi-subagents/src/runs/shared/subagent-control.js:$SUB_PKG/src/runs/shared/subagent-control.js" \
 	"$WORK/mirror/pi-subagents/src/runs/foreground/execution.js:$SUB_PKG/src/runs/foreground/execution.js" \
 	"$WORK/mirror/pi-subagents/src/runs/background/subagent-runner.js:$SUB_PKG/src/runs/background/subagent-runner.js" \
+	"$WORK/mirror/pi-subagents/src/runs/background/steering.js:$SUB_PKG/src/runs/background/steering.js" \
 	"$WORK/mirror/pi-subagents/agents/worker.md:$SUB_PKG/agents/worker.md" \
 	"$WORK/mirror/pi-subagents/src/tui/render.js:$SUB_PKG/src/tui/render.js" \
+	"$WORK/mirror/pi-subagents/src/runs/shared/run-ownership.js:$SUB_PKG/src/runs/shared/run-ownership.js" \
+	"$WORK/mirror/pi-subagents/src/runs/background/async-job-tracker.js:$SUB_PKG/src/runs/background/async-job-tracker.js" \
+	"$WORK/mirror/pi-subagents/bundle/index.js:$SUB_PKG/bundle/index.js" \
+	"$WORK/mirror/pi-subagents/src/intercom/native-supervisor-channel.js:$SUB_PKG/src/intercom/native-supervisor-channel.js" \
 	"$WORK/mirror/context-mode/pi/index.js:$CONTEXT_PKG/pi/index.js" \
 	"$WORK/mirror/context-mode/README.md:$CONTEXT_PKG/README.md"; do
 	mirror="${pair%%:*}"

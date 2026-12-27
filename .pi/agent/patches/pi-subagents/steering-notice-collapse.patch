@@ -1,0 +1,98 @@
+--- a/src/runs/background/steering.js
++++ b/src/runs/background/steering.js
+@@ -170,6 +170,22 @@
+         return "partial";
+     return hasFailure ? "failed" : undefined;
+ }
++/** One terminal notice for a batch of steering requests, so run completion does not wake the parent once per queued request. */
++export function collapseTerminalSteeringNotices(runId, outcome, notices) {
++    if (!Array.isArray(notices) || notices.length === 0)
++        return undefined;
++    if (notices.length === 1)
++        return notices[0];
++    const requestIds = [...new Set(notices.map((notice) => notice.requestId))];
++    const state = notices.some((notice) => notice.state === "failed") ? "failed" : "partial";
++    const shown = requestIds.slice(0, 5).join(", ") + (requestIds.length > 5 ? `, +${requestIds.length - 5} more` : "");
++    const lead = state === "failed" ? "Steering failed" : "Steering partially delivered";
++    return {
++        requestId: requestIds[0],
++        state,
++        message: `${lead} for run ${runId}: ${requestIds.length} queued steering requests were not consumed before the child became ${outcome} (${shown}).`,
++    };
++}
+ export function claimSteeringRecovery(asyncDir, input) {
+     const recoveryDir = path.join(asyncDir, "control", "steer-recovery");
+     fs.mkdirSync(recoveryDir, { recursive: true, mode: 0o700 });
+--- a/src/runs/background/subagent-runner.js
++++ b/src/runs/background/subagent-runner.js
+@@ -52,7 +52,7 @@
+ import { processTerminalPath, writeProcessTerminalCandidate } from "./process-terminal.js";
+ import { persistRunnerStartupFailure } from "./runner-startup-failure.js";
+ import { currentRecordedPid } from "./boot-id.js";
+-import { createSteeringStatus, recordSteeringRequest, steeringStatus, terminalSteeringNoticeState, unconsumedSteerReason, updateSteeringTarget } from "./steering.js";
++import { collapseTerminalSteeringNotices, createSteeringStatus, recordSteeringRequest, steeringStatus, terminalSteeringNoticeState, unconsumedSteerReason, updateSteeringTarget } from "./steering.js";
+ import { PROMPT_REDACTED, SUBAGENT_STOPPED_MESSAGE, SUBAGENT_TIMED_OUT_MESSAGE, TRUNCATED_RESPONSE_ERROR, detectSubagentError, extractTextFromContent, extractToolArgsPreview, formatEmptyTerminalAssistantResponseError, getAgentDir, getTerminalAssistantStopReason, hasEmptyTerminalAssistantResponse, readStatus } from "../../shared/utils.js";
+ import { planAbortRecovery } from "../shared/abort-recovery.js";
+ import { createMutatingFailureState, didMutatingToolFail, isMutatingTool, nextLongRunningTrigger, recordMutatingFailure, resetMutatingFailureState, resolveCurrentPath, shouldEscalateMutatingFailures, summarizeRecentMutatingFailures, } from "../shared/long-running-guard.js";
+@@ -2635,12 +2635,40 @@
+             updateSteeringTarget(step.steering, requestId, index, state, now, fields);
+         return updated;
+     };
++    const pendingTerminalSteeringNotices = [];
++    let terminalSettlementOpen = false;
++    let terminalSteeringNoticeSent = false;
++    const runStateIsTerminal = () => statusPayload.state !== "running" && statusPayload.state !== "queued";
+     const emitTerminalSteeringNotice = (requestId, failureMessage) => {
+         const state = terminalSteeringNoticeState(steeringStatus(statusPayload), requestId);
+-        if (state === "partial")
+-            emitSteeringNotice(requestId, "partial", `Steering partially delivered for run ${id}.`);
+-        else if (state === "failed")
+-            emitSteeringNotice(requestId, "failed", failureMessage);
++        const message = state === "partial"
++            ? `Steering partially delivered for run ${id}.`
++            : state === "failed"
++                ? failureMessage
++                : undefined;
++        if (message === undefined)
++            return;
++        const notice = { requestId, state, message };
++        if (terminalSettlementOpen) {
++            pendingTerminalSteeringNotices.push(notice);
++            return;
++        }
++        if (runStateIsTerminal()) {
++            if (terminalSteeringNoticeSent)
++                return;
++            terminalSteeringNoticeSent = true;
++        }
++        emitSteeringNotice(notice.requestId, notice.state, notice.message);
++    };
++    const flushTerminalSteeringNotices = () => {
++        const notices = pendingTerminalSteeringNotices.splice(0);
++        if (notices.length === 0)
++            return;
++        const collapsed = collapseTerminalSteeringNotices(id, statusPayload.state, notices);
++        if (!collapsed)
++            return;
++        terminalSteeringNoticeSent = true;
++        emitSteeringNotice(collapsed.requestId, collapsed.state, collapsed.message);
+     };
+     const deliverSteerRequest = (request) => {
+         if (statusPayload.state !== "running") {
+@@ -4768,6 +4796,7 @@
+         finalResultPublication = { resolve, reject };
+     });
+     statusPayload.state = stopped || signalTerminated ? "stopped" : timedOut || usageBudgetExceeded ? "failed" : interrupted ? "paused" : results.every((r) => r.success) ? "complete" : partialWithEvidence ? "partial" : "failed";
++    terminalSettlementOpen = true;
+     closeSteerInbox(asyncDir, statusPayload.state, (filePath, payload) => runPersistence.write(filePath, payload));
+     for (const request of consumeSteerRequests(asyncDir))
+         deliverSteerRequest(request);
+@@ -4787,6 +4816,8 @@
+         if (changed)
+             emitTerminalSteeringNotice(request.id, `Steering failed for run ${id}: child terminated before delivery.`);
+     }
++    flushTerminalSteeringNotices();
++    terminalSettlementOpen = false;
+     const runEndedAt = Date.now();
+     delete statusPayload.activityState;
+     if (stopped) {

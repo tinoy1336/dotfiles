@@ -1,0 +1,323 @@
+--- a/src/runs/shared/run-ownership.js
++++ b/src/runs/shared/run-ownership.js
+@@ -1,8 +1,114 @@
++import * as fs from "node:fs";
++import * as os from "node:os";
++import * as path from "node:path";
+ import { currentCompletionOwnerId } from "../../shared/completion-owner.js";
+ import { inheritedSessionIds, sessionReplacedAt } from "../../shared/session-succession.js";
+-/** The sessions whose runs sessionId owns: itself and the sessions this process replaced on the way to it. */
++const ADOPTION_ALIAS_FILE = "session-adoption-aliases.json";
++const MAX_ADOPTION_ALIASES = 64;
++const ADOPTION_ALIAS_CACHE_KEY = Symbol.for("pi-subagents.session-adoption-alias-cache");
++function adoptionAliasRoot() {
++    const configured = process.env.PI_SUBAGENTS_TEMP_ROOT?.trim();
++    if (configured)
++        return path.resolve(configured);
++    const uid = typeof process.getuid === "function" ? process.getuid() : 0;
++    return path.join(os.tmpdir(), `pi-subagents-uid-${uid}`);
++}
++export function adoptionAliasPath() {
++    return path.join(adoptionAliasRoot(), ADOPTION_ALIAS_FILE);
++}
++function adoptionAliasCache() {
++    const runtime = globalThis;
++    runtime[ADOPTION_ALIAS_CACHE_KEY] ??= { file: "", stamp: "", aliases: /* @__PURE__ */ new Map() };
++    return runtime[ADOPTION_ALIAS_CACHE_KEY];
++}
++function adoptionAliases() {
++    const file = adoptionAliasPath();
++    const cache = adoptionAliasCache();
++    let stat;
++    try {
++        stat = fs.statSync(file);
++    }
++    catch {
++        if (cache.file === file && cache.stamp !== "") {
++            cache.aliases = /* @__PURE__ */ new Map();
++            cache.stamp = "";
++        }
++        cache.file = file;
++        return cache.aliases;
++    }
++    const stamp = `${stat.mtimeMs}:${stat.size}`;
++    if (cache.file === file && cache.stamp === stamp)
++        return cache.aliases;
++    const aliases = /* @__PURE__ */ new Map();
++    try {
++        const parsed = JSON.parse(fs.readFileSync(file, "utf-8"));
++        const raw = parsed && typeof parsed === "object" ? parsed.aliases : undefined;
++        if (raw && typeof raw === "object" && !Array.isArray(raw)) {
++            for (const [key, values] of Object.entries(raw)) {
++                if (typeof key !== "string" || !Array.isArray(values))
++                    continue;
++                aliases.set(key, values.filter((value) => typeof value === "string" && value.length > 0));
++            }
++        }
++    }
++    catch {
++        // corrupt alias file reads as empty
++    }
++    cache.file = file;
++    cache.stamp = stamp;
++    cache.aliases = aliases;
++    return aliases;
++}
++export function adoptedSessionIds(sessionId) {
++    if (!sessionId)
++        return [];
++    return adoptionAliases().get(sessionId) ?? [];
++}
++export function recordSessionAdoption(successorSessionId, predecessorSessionIds) {
++    const successor = typeof successorSessionId === "string" ? successorSessionId.trim() : "";
++    if (!successor)
++        throw new Error("recordSessionAdoption needs a successor session id.");
++    const inputs = Array.isArray(predecessorSessionIds) ? predecessorSessionIds : [];
++    const map = adoptionAliases();
++    const own = map.get(successor) ?? [];
++    const merged = [];
++    const add = (value) => {
++        const id = typeof value === "string" ? value.trim() : "";
++        if (!id || id === successor || merged.includes(id))
++            return;
++        merged.push(id);
++    };
++    for (const id of inputs) {
++        add(id);
++        const inherited = typeof id === "string" ? map.get(id.trim()) ?? [] : [];
++        for (const nested of inherited)
++            add(nested);
++    }
++    for (const id of own)
++        add(id);
++    const bounded = merged.slice(0, MAX_ADOPTION_ALIASES);
++    const all = new Map(map);
++    all.set(successor, bounded);
++    const file = adoptionAliasPath();
++    fs.mkdirSync(path.dirname(file), { recursive: true, mode: 0o700 });
++    const tmp = `${file}.tmp-${process.pid}-${Date.now()}`;
++    fs.writeFileSync(tmp, `${JSON.stringify({ version: 1, aliases: Object.fromEntries(all) }, null, 2)}\n`);
++    fs.renameSync(tmp, file);
++    const cache = adoptionAliasCache();
++    cache.file = file;
++    try {
++        const stat = fs.statSync(file);
++        cache.stamp = `${stat.mtimeMs}:${stat.size}`;
++    }
++    catch {
++        cache.stamp = "";
++    }
++    cache.aliases = all;
++    return bounded;
++}
++/** The sessions whose runs sessionId owns: itself, the sessions this process replaced on the way to it, and sessions adopted through the ownership transfer RPC. */
+ export function ownerSessionIds(sessionId) {
+-    return new Set([sessionId, ...inheritedSessionIds(sessionId)]);
++    return new Set([sessionId, ...inheritedSessionIds(sessionId), ...adoptedSessionIds(sessionId)]);
+ }
+ export function ownsRun(currentSessionId, runSessionId) {
+     return currentSessionId ? ownerSessionIds(currentSessionId).has(runSessionId) : false;
+--- a/src/extension/rpc.js
++++ b/src/extension/rpc.js
+@@ -4,7 +4,9 @@
+ import { deliverAsyncRunStop } from "../runs/foreground/async-stop-action.js";
+ import { reconcileAsyncRun } from "../runs/background/stale-run-reconciler.js";
+ import { resolveCurrentSessionId } from "../shared/session-identity.js";
+-import { ownerSessionIds, ownsRun } from "../runs/shared/run-ownership.js";
++import { ownerSessionIds, ownsRun, recordSessionAdoption } from "../runs/shared/run-ownership.js";
++import { restoreAdoptedSessionJobs } from "../runs/background/async-job-tracker.js";
++import { refreshSupervisorAfterAdoption } from "../intercom/native-supervisor-channel.js";
+ import { DIRS, SUBAGENT_ASYNC_COMPLETE_EVENT, SUBAGENT_ASYNC_STARTED_EVENT, SUBAGENT_CHILD_STATUS_EVENT, SUBAGENT_JOBS_CHANGED_EVENT, SUBAGENT_PROCESS_TERMINAL_EVENT, SUBAGENT_LIFECYCLE_ARTIFACT_VERSION, } from "../shared/types.js";
+ import { sanitizeDisplayText, truncateDisplayText } from "../shared/display-text.js";
+ import { readStatus } from "../shared/utils.js";
+@@ -18,7 +20,7 @@
+ export const SUBAGENT_RPC_REQUEST_EVENT = "subagents:rpc:v1:request";
+ export const SUBAGENT_RPC_READY_EVENT = "subagents:rpc:v1:ready";
+ export const SUBAGENT_RPC_REPLY_EVENT_PREFIX = "subagents:rpc:v1:reply:";
+-export const SUBAGENT_RPC_METHODS = ["ping", "status", "manage", "spawn", "steer", "interrupt", "stop", "resume", "cost"];
++export const SUBAGENT_RPC_METHODS = ["ping", "status", "manage", "spawn", "steer", "interrupt", "stop", "resume", "adopt-session", "cost"];
+ export const SUBAGENT_RPC_MANAGEMENT_ACTIONS = [
+     "schedule.list",
+     "schedule.show",
+@@ -641,6 +643,26 @@
+             asyncSnapshot: buildAsyncStatusSnapshotForState(options.state, sessionId),
+         };
+     }
++    if (request.method === "adopt-session") {
++        const params = request.params;
++        if (!isRecord(params)) {
++            throw new SubagentRpcError("invalid_params", "RPC adopt-session params must be an object.");
++        }
++        const rawFrom = Array.isArray(params.from)
++            ? params.from
++            : typeof params.from === "string"
++                ? [params.from]
++                : [];
++        const predecessors = rawFrom.filter((value) => typeof value === "string" && value.trim().length > 0);
++        if (predecessors.length === 0 || predecessors.length !== rawFrom.length) {
++            throw new SubagentRpcError("invalid_params", "RPC adopt-session needs from: a non-empty predecessor session id string or string[].");
++        }
++        const successor = resolveCurrentSessionId(ctx.sessionManager);
++        const aliases = recordSessionAdoption(successor, predecessors);
++        restoreAdoptedSessionJobs(ctx, options.state);
++        refreshSupervisorAfterAdoption(options.state);
++        return { adopted: true, sessionId: successor, predecessors: aliases };
++    }
+     if (request.method === "steer") {
+         return executeChecked(options, ctx, request.requestId, request.method, steerParams(request.params));
+     }
+--- a/src/runs/background/async-job-tracker.js
++++ b/src/runs/background/async-job-tracker.js
+@@ -36,6 +36,22 @@
+     for (const stale of terminal.slice(MAX_RECENT_FLEET_JOBS))
+         state.fleetJobs.delete(stale.asyncId);
+ }
++const ADOPTION_RESTORER_KEY = Symbol.for("pi-subagents.async-job-adoption-restorer");
++function adoptionRestorers() {
++    const runtime = globalThis;
++    runtime[ADOPTION_RESTORER_KEY] ??= /* @__PURE__ */ new WeakMap();
++    return runtime[ADOPTION_RESTORER_KEY];
++}
++/** Re-read active runs after a successor session adopts predecessor runs, so live adopted workers appear in FleetView/inspector. */
++export function restoreAdoptedSessionJobs(ctx, state) {
++    if (!state)
++        return false;
++    const restore = adoptionRestorers().get(state);
++    if (!restore)
++        return false;
++    restore(ctx);
++    return true;
++}
+ export function createAsyncJobTracker(pi, state, asyncDirRoot, options = {}) {
+     const completionRetentionMs = options.completionRetentionMs ?? 10000;
+     const livenessIntervalMs = options.pollIntervalMs ?? DEFAULT_LIVENESS_INTERVAL_MS;
+@@ -1005,5 +1021,16 @@
+         ensurePoller();
+         rerenderLastWidget();
+     };
++    adoptionRestorers().set(state, (ctx) => {
++        const activeJobCount = state.asyncJobs.size;
++        restoreActiveJobs(ctx);
++        if (state.asyncJobs.size > activeJobCount) {
++            if (ctx?.hasUI) {
++                state.lastUiContext = ctx;
++                refreshWidget(ctx);
++            }
++            ensurePoller();
++        }
++    });
+     return { ensurePoller, refreshWidget, handleStarted, handleComplete, resetJobs, restoreActiveJobs, dispose };
+ }
+--- a/src/intercom/native-supervisor-channel.js
++++ b/src/intercom/native-supervisor-channel.js
+@@ -5,8 +5,7 @@
+ import { ASYNC_DIR, INTERCOM_DETACH_REQUEST_EVENT, POLL_INTERVAL_MS, TEMP_ROOT_DIR } from "../shared/types.js";
+ import { readStatus } from "../shared/utils.js";
+ import { toolCall } from "../shared/tool-call.js";
+-import { inheritedSessionIds } from "../shared/session-succession.js";
+-import { ownsRunStartedBeforeReplacement } from "../runs/shared/run-ownership.js";
++import { adoptedSessionIds, ownsRunStartedBeforeReplacement } from "../runs/shared/run-ownership.js";
+ import { writeAtomicJson, writePrivateAtomicJson } from "../shared/atomic-json.js";
+ import { shouldUseNativeFsWatch } from "../shared/watch-strategy.js";
+ import { MODEL_ONLY_TOOL } from "../shared/extension-context.js";
+@@ -31,6 +30,23 @@
+ function safeSegment(value) {
+     return value.trim().replace(/[^A-Za-z0-9._-]+/g, "-").replace(/^-+|-+$/g, "") || "unknown";
+ }
++const SUPERVISOR_ADOPTION_REFRESH_KEY = Symbol.for("pi-subagents.supervisor-adoption-refresh");
++function supervisorAdoptionRefreshRegistry() {
++    const runtime = globalThis;
++    runtime[SUPERVISOR_ADOPTION_REFRESH_KEY] ??= /* @__PURE__ */ new WeakMap();
++    return runtime[SUPERVISOR_ADOPTION_REFRESH_KEY];
++}
++/** Re-scan the supervisor channel after a successor adopts predecessor runs: adopted
++ * pending requests become visible immediately and their child wait deadline is renewed. */
++export function refreshSupervisorAfterAdoption(state) {
++    if (!state)
++        return false;
++    const refresh = supervisorAdoptionRefreshRegistry().get(state);
++    if (!refresh)
++        return false;
++    refresh();
++    return true;
++}
+ export function resolveSupervisorChannelDir(runId, agent, childIndex) {
+     return path.join(SUPERVISOR_CHANNEL_ROOT, `${safeSegment(runId)}-${safeSegment(agent)}-${childIndex}`);
+ }
+@@ -360,11 +376,24 @@
+     const currentSessionId = state.supervisorOwnerSessionId;
+     if (currentSessionId && request.orchestratorSessionId === currentSessionId)
+         return true;
+-    // orchestratorSessionId is Pi's runtime session id, while inherited sessions are known by session file,
+-    // so an inherited run's ask is matched through the run's recorded owner. This runs inside the poll's
+-    // timers and watchers, where a throw exits Pi, so an unreadable status counts as not owned.
+-    // A run the replaced session started after the switch was launched where it is open again, which answers it.
+-    if (!state.currentSessionId || inheritedSessionIds(state.currentSessionId).length === 0)
++    // A successor adopted from a predecessor owns its asked worker through the durable
++    // adoption alias: the child's orchestratorSessionId is the predecessor runtime id,
++    // and the run's recorded owner is the predecessor session file path. Check both so
++    // requests queued during the transition are visible before and after run restore.
++    const requestedOwner = typeof request.orchestratorSessionId === "string" ? request.orchestratorSessionId : "";
++    for (const ownerKey of [state.currentSessionId, state.supervisorOwnerSessionId]) {
++        if (!ownerKey)
++            continue;
++        if (requestedOwner && (requestedOwner === ownerKey || adoptedSessionIds(ownerKey).includes(requestedOwner)))
++            return true;
++    }
++    // orchestratorSessionId is Pi's runtime session id, while inherited and adopted
++    // sessions are known by session file. This runs inside the poll's timers and
++    // watchers, where a throw exits Pi, so an unreadable status counts as not owned.
++    // A run the replaced session started after the switch was launched where it is
++    // open again, which answers it. ownsRunStartedBeforeReplacement consults both
++    // the in-process succession chain and the durable adoption alias.
++    if (!state.currentSessionId)
+         return false;
+     if (!request.runId || request.runId.startsWith(".") || path.basename(request.runId) !== request.runId)
+         return false;
+@@ -1018,6 +1047,35 @@
+         });
+         deferredWatcherRefresh.unref?.();
+     };
++    const extendAdoptedPendingRequests = () => {
++        const now = Date.now();
++        const timeoutMs = askTimeoutMs();
++        for (const { channelDir, file } of listRequestFiles(undefined, platform)) {
++            const request = parseRequestFile(file, channelDir);
++            if (!request || !request.expectsReply || !requestMatchesOwner(request, state))
++                continue;
++            if (fs.existsSync(replyPath(channelDir, request.id))) {
++                continue;
++            }
++            if (requestExpiresAt(request, now) - now > timeoutMs / 2)
++                continue;
++            const { channelDir: _channelDir, requestFile, ...stored } = request;
++            try {
++                writePrivateAtomicJson(requestFile, { ...stored, expiresAt: now + timeoutMs });
++            }
++            catch (error) {
++                console.error(`Failed to extend adopted supervisor request ${request.id}; it keeps its current deadline:`, error);
++            }
++        }
++    };
++    supervisorAdoptionRefreshRegistry().set(state, () => {
++        if (!started)
++            return;
++        extendAdoptedPendingRequests();
++        pollOnce();
++        if (!useNativeWatcher() && hasTransportDemand())
++            startPolling();
++    });
+     return {
+         runParentAction: async (input) => {
+             pollOnce();
+--- a/bundle/index.js
++++ b/bundle/index.js
+@@ -17,7 +17,7 @@
+ var loadedPackageVersion = readInstalledPackageVersion();
+ 
+ // index.ts
+-var registerExtension = process.env[HERDR_PI_MODE_ENV] === "1" ? (await import("./chunk-FOATDRKG.js")).default : process.env.PI_SUBAGENT_CHILD === "1" ? void 0 : (await import("./chunk-6VNQK7ML.js")).default;
++var registerExtension = process.env[HERDR_PI_MODE_ENV] === "1" ? (await import("./chunk-FOATDRKG.js")).default : process.env.PI_SUBAGENT_CHILD === "1" ? void 0 : (await import("../src/extension/index.js")).default;
+ function registerSubagentExtension(pi) {
+   const installedVersion = readInstalledPackageVersion();
+   if (installedVersion !== loadedPackageVersion) {

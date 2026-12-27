@@ -122,7 +122,9 @@ ok("a blank label is dropped", junk.seen !== undefined && !("label" in junk.seen
 // its status step from, exactly as the single-spawn call site does.
 const executor = readFileSync(`${PKG}/src/runs/foreground/subagent-executor.js`, "utf8").split("\n");
 const reviveCall = executor.findIndex((line) => line.includes("task: buildRevivedAsyncTask("));
-const reviveBlock = reviveCall >= 0 ? executor.slice(reviveCall, reviveCall + 10).join("\n") : "";
-ok("revive call site forwards label into the revived run (source assertion)", reviveBlock.includes("label: input.params.label.trim()"), reviveCall < 0 ? "revive call site not found" : `line ${reviveCall + 1}`);
+const reviveBlock = reviveCall >= 0 ? executor.slice(Math.max(0, reviveCall - 3), reviveCall + 10).join("\n") : "";
+const forwardsLabel = reviveBlock.includes("label: input.params.label.trim()")
+	|| (reviveBlock.includes("label: input.params.label") && reviveBlock.includes("revivedChildLabel"));
+ok("revive call site forwards label into the revived run (source assertion)", forwardsLabel, reviveCall < 0 ? "revive call site not found" : `line ${reviveCall + 1}`);
 
 console.log(process.exitCode ? "VERIFY FAILED" : "VERIFY OK");
