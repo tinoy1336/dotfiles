@@ -427,9 +427,14 @@ again from an EXIT/INT/TERM trap, and refuses an unbalanced `key` sequence;
 aborts unless that window class is active, `--dry-run` prints the plan.
 **R1/R2** (bash only) block file-content bypasses (`cat`, `sed -n 'a,bp'`,
 `head`/`tail` on files, `grep <pat> <file>`) and raw build/checker commands
-(`tsc`, `npx tsc`, `makepkg`, `npm run|test|build`, `ags bundle`, `go|cargo
-build`, `make`), returning one-line redirect guidance. It skips segments with
-pipes/redirects/heredocs/`$`vars/globs and allows `tail -f`.
+(`tsc`, `npx tsc`, `makepkg`, `npm run|test|build`, the legacy `ags bundle`,
+the v2 `scripts/build-all.sh`, `go|cargo build`, `make`), returning one-line
+redirect guidance. `scripts/build-all.sh --dry-run` and `--help` pass. V2 route,
+status, config and warm commands pass unchanged (`tinshell-route --no-start dock
+ping`, `tinshell-route promptd ping`, `tinshell-route dock config get|set`,
+`tinshell-host status`, `tinshell-host warm --set shell`, `tinshell-mode status`,
+and `tinshell-route launcher toggle`, which focus-gate gates). It skips segments
+with pipes/redirects/heredocs/`$`vars/globs and allows `tail -f`.
 *Spec:* blocks are logged to `~/.local/share/pi-hooks/log.jsonl` under source
 `command-guard`; rows predating the RAW-INPUT family carry `bash-guard`, and
 nothing writes that source any more, so `status-metrics.ts` counts a blocked call
@@ -448,7 +453,9 @@ operands are still not skipped.
 *Regression fixtures:* `~/.local/bin/pi-guard-probe` runs two fixture tables
 against the real extension through `inspect()` and `inspectInjection()`, reports
 any verdict change in either direction, and flags accepted holes marked
-`known: true`. Run it after every edit to this file.
+`known: true`. The workspace probe `packages/command-guard/command-guard.probe.ts`
+adds the v2 build-script, route, status, edit and warm cases and runs through
+`scripts/check-probes.sh`. Run the package probe after every edit to `command-guard/index.ts`.
 
 **`focus-gate.ts`** — desktop-intrusion gate and focus footer.
 Two states, `on` and `off` (the earlier quiet/locked split enforced the identical
@@ -473,9 +480,16 @@ tools (`grim`, `grimblast`, `hyprshot`, …), input injection — the raw tools
 **and** the `~/.local/bin/inject` wrapper, which is the sanctioned front end —
 `gtk-launch`, terminal emulators (`kitty`/`alacritty`/`foot`/`wezterm`/`ghostty`,
 matched at command position so `find kitty -type f && …` is not a false
-positive), `run.sh <app>` (the `TINSHELL_BUNDLE_WARM=1` build-only form passes through
-the entry's `unless` regex), `ags run`, and `ags`/`tinshell-route.sh` open/toggle
-requests. Notifications are never gated.
+positive), `run.sh <app>` (the `AGS_BUNDLE_WARM=1` build-only form passes through
+the entry's `unless` regex), `ags run`, and `ags`/`ags-route.sh` open/toggle
+requests. The v2 tinshell rules block `tinshell-route ... launcher
+toggle|show|emoji` (absolute paths and leading flags such as `--no-start` are
+matched), screen capture through `tinshell-ensure-screengrab`, and
+`tinshell-route ... dock screengrab capture` / `tinshell-route ... dock menu
+screengrab-capture` and `screengrab-settings`. Read-only and status calls pass:
+`tinshell-route --no-start dock ping`, `promptd ping`, `config get`, `dock
+tablet get`, `dock debug screengrab`, `launcher emoji-debug`, `launcher hide`,
+`tinshell-host status` and `tinshell-mode status`. Notifications are never gated.
 *Propagation:* the state file carries the mode, and every session process also
 WATCHES that file (`watchFocusState` in `@tinoy/pi-focus-state`): on a change it
 re-syncs its own footer from the file and ALERTS itself with the toggle notice,
@@ -932,20 +946,25 @@ not separate is §7.8.
 
 **`@tinoy/pi-sudo-approve/index.ts`** — user-approved root command execution.
 The agent passes one or more commands with per-command and/or collective
-justifications. Primary path: `ags/promptd` shows one centred window with the
-commands, justifications and a masked password field; the password is validated
-**inside** promptd (`sudo -S -v`, the window stays open on wrong attempts with
-red text, max 3), and on success promptd writes it to a 0600 temp file and
-returns only that path; the commands then run via `sudo -A` with `SUDO_ASKPASS`
-pointing at a cat-the-file script, and the temp file is deleted afterwards — the
-password never enters pi. There is deliberately no timeout on the promptd
-request, because a timeout firing while the window was legitimately up caused the
-double-prompt. Fallback, on promptd **invocation errors only**, is the TUI
-confirm dialog with the `yad` askpass bridge.
+justifications. Primary path: v2 `promptd` through the token router
+(`tinshell-route promptd approve <payload-b64>`) shows one centred window with
+the commands, justifications and a masked password field; the password is
+validated **inside** promptd (`sudo -S -v`, the window stays open on wrong
+attempts with red text, max 3), and on success promptd writes it to a 0600 temp
+file and returns only that path; the commands then run via `sudo -A` with
+`SUDO_ASKPASS` pointing at a cat-the-file script, and the temp file is deleted
+afterwards — the password never enters pi. The mid-wait liveness probe runs
+`tinshell-route --no-start promptd ping`; the router route map chooses the live
+instance (`shell` first, a development instance second), so no `io.Astal.<inst>`
+bus name or `ags` probe is used. There is deliberately no timeout on the
+promptd request, because a timeout firing while the window was legitimately up
+caused the double-prompt. Fallback, on promptd **invocation errors only**, is
+the TUI confirm dialog with the `yad` askpass bridge.
 *Spec:* tool `sudo_approve`; audit `~/.local/share/sudo-approve/audit.log` as
-JSONL per attempt (approve/deny/result); env `SUDO_APPROVE_INSTANCES`,
-`SUDO_APPROVE_ROUTE`; commands run non-interactively, so anything normally
-prompting must carry its own flags (`pacman --noconfirm`).
+JSONL per attempt (approve/deny/result); env `SUDO_APPROVE_ROUTE` (v2 router
+path) or `TINSHELL_HOME` (checkout holding `scripts/tinshell-route`); commands
+run non-interactively, so anything normally prompting must carry its own flags
+(`pacman --noconfirm`).
 
 **`todo-parent.ts`** — crew todo proxy. Subagent sessions carry no local todo
 tool (the agent allowlists exclude it, with `excludeTools` as belt and
