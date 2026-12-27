@@ -40,7 +40,7 @@ const FIXTURES = [
   ["tsc --noEmit", true, "R2 bare tsc"],
   ["ls -la ~/.config/tinshell", false, "listing is allowed"],
   ["cd /tmp && ls -la", false, "cd prefix then listing"],
-  ["ags -i shell request \"dock ping\"", false, "request surface"],
+  ["tinshell-route --no-start dock ping", false, "request surface"],
   ["pgrep -af tinshell-shell", false, "process listing"],
   ["git status --short", false, "vcs state"],
   ["tail -f /tmp/tinshell-debug.log", false, "follow mode"],

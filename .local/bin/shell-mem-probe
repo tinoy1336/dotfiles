@@ -3,8 +3,9 @@
 #
 # Driven by shell-mem-probe.timer (every 30s). One TSV line per run so a slow
 # climb can be read back after the fact: the shell unit's control-group
-# accounting (current/peak, anon/anon_thp/file, swap and zswap), the gjs
-# process's RSS and CPU ticks, machine-wide memory availability and swap,
+# accounting (current/peak, anon/anon_thp/file, swap and zswap), the shell
+# process's RSS and CPU ticks (the gjs_* columns keep their TSV names),
+# machine-wide memory availability and swap,
 # /proc/pressure/memory, the reclaim and refault counters from /proc/vmstat,
 # and the round-trip time of a side-effect-free shell request as the
 # responsiveness signal. Cumulative counters are logged RAW — the reader
@@ -13,7 +14,8 @@
 # Env:
 #   SHELL_MEM_PROBE_LOG       log path (default $XDG_STATE_HOME/tinshell/shell-mem.tsv)
 #   SHELL_MEM_PROBE_UNIT      unit to sample (default tinshell-shell.service)
-#   SHELL_MEM_PROBE_INSTANCE  ags instance for the latency probe (default: shell)
+#   SHELL_MEM_PROBE_APP       app used for the latency probe (default: dock)
+#   SHELL_MEM_PROBE_ROUTE     router path (default: ~/.local/bin/tinshell-route)
 #   SHELL_MEM_PROBE_PROBE=0   skip the request round trip
 #
 # Never fails the run: a field whose source is unavailable is left empty so a
@@ -22,7 +24,14 @@
 set -u
 
 UNIT=${SHELL_MEM_PROBE_UNIT:-tinshell-shell.service}
-INSTANCE=${SHELL_MEM_PROBE_INSTANCE:-shell}
+APP=${SHELL_MEM_PROBE_APP:-dock}
+ROUTE=${SHELL_MEM_PROBE_ROUTE:-}
+if [ -z "$ROUTE" ] && [ -n "${HOME:-}" ] && [ -x "$HOME/.local/bin/tinshell-route" ]; then
+  ROUTE="$HOME/.local/bin/tinshell-route"
+fi
+if [ -z "$ROUTE" ]; then
+  ROUTE=$(command -v tinshell-route 2>/dev/null || true)
+fi
 LOG=${SHELL_MEM_PROBE_LOG:-${XDG_STATE_HOME:-$HOME/.local/state}/tinshell/shell-mem.tsv}
 MAX_BYTES=$((8 * 1024 * 1024))
 T=$'\t'
@@ -75,10 +84,10 @@ if [ -n "$cgpath" ] && [ -r "$CG/memory.current" ]; then
   file=$(mib "${file:-}")
   zswapped=$(mib "${zswapped:-}")
 
-  # The gjs process is the memory owner in a unit whose ExecStart is a wrapper.
+  # The shell process is the memory owner in a unit whose ExecStart is a wrapper.
   for p in $(<"$CG/cgroup.procs"); do
     read -r comm <"/proc/$p/comm" 2>/dev/null || continue
-    if [ "$comm" = "gjs" ]; then
+    if [ "$comm" = "tinshell-host" ]; then
       gjs_pid=$p
       break
     fi
@@ -126,12 +135,12 @@ read -r pswpout pswpin zswpout zswpin zswpwb pgscan_direct pgsteal_direct refaul
            v["pgscan_direct"] + 0, v["pgsteal_direct"] + 0, v["workingset_refault_anon"] + 0, v["pgmajfault"] + 0}' \
   /proc/vmstat 2>/dev/null)
 
-# Responsiveness: a side-effect-free request round trip. `shell debug build`
-# answers from the running instance's own state and allocates nothing.
+# Responsiveness: a side-effect-free request round trip. `dock ping` answers
+# through the live shell's IPC socket without cold-starting an instance.
 probe_ms='' probe_rc=''
-if [ "${SHELL_MEM_PROBE_PROBE:-1}" != 0 ] && command -v ags >/dev/null 2>&1; then
+if [ "${SHELL_MEM_PROBE_PROBE:-1}" != 0 ] && [ -n "$ROUTE" ] && [ -x "$ROUTE" ]; then
   t0=${EPOCHREALTIME/./}
-  timeout 5 ags -i "$INSTANCE" request "debug build" >/dev/null 2>&1
+  timeout 5 "$ROUTE" --no-start "$APP" ping >/dev/null 2>&1
   probe_rc=$?
   t1=${EPOCHREALTIME/./}
   probe_ms=$(( (t1 - t0) / 1000 ))

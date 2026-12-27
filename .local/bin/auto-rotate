@@ -42,6 +42,7 @@ import fcntl
 import math
 import os
 import re
+import shutil
 import struct
 import subprocess
 import sys
@@ -153,6 +154,12 @@ def _hyprctl(eval_lua):
     subprocess.run(["hyprctl", "eval", eval_lua], capture_output=True)
 
 
+def _tinshell_route(*argv):
+    route = shutil.which("tinshell-route") or os.path.expanduser("~/.local/bin/tinshell-route")
+    if os.access(route, os.X_OK):
+        subprocess.run([route, "--no-start", *argv], capture_output=True)
+
+
 def apply(transform):
     global _last
     if transform == _last:
@@ -163,9 +170,9 @@ def apply(transform):
     _hyprctl(
         'hl.config({ input = { touchdevice = { transform = %d }, tablet = { transform = %d } } })' % (tt, tt)
     )
-    # Re-fit the AGS on-screen keyboard for the new orientation immediately
+    # Re-fit the on-screen keyboard for the new orientation immediately
     # (its own 2s rotation poll would lag a beat behind the transform).
-    subprocess.run(["ags", "-i", "shell", "request", "keyboard rebuild"], capture_output=True)
+    _tinshell_route("keyboard", "rebuild")
     print(
         f"[auto-rotate] tablet={_tablet} orientation={_orientation} -> transform={transform}",
         flush=True,
