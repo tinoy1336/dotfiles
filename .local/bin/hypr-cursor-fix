@@ -1,0 +1,22 @@
+#!/usr/bin/env bash
+# hypr-cursor-fix — re-arm the hardware cursor plane.
+#
+# aquamarine 0.16.0 can accept a cursor buffer and then drop it on every
+# atomic commit without telling the compositor, so the pointer stops being
+# drawn while it still moves and clicks. The plane is re-armed by touching the
+# cursor state, which is what this does: hide, show, then nudge the pointer one
+# pixel and put it back, all through the compositor's Lua path.
+#
+# Bind: SUPER + SHIFT + M (~/.config/hypr/hyprland.lua). Goes away once the
+# installed aquamarine carries hyprwm/aquamarine#499.
+set -u
+
+pos="$(hyprctl cursorpos 2>/dev/null)" || exit 0
+x="${pos%%,*}"
+y="${pos#*, }"
+[[ "$x" =~ ^-?[0-9]+$ && "$y" =~ ^-?[0-9]+$ ]] || exit 0
+
+hyprctl eval 'hl.config({ cursor = { invisible = true } })' >/dev/null 2>&1
+hyprctl eval 'hl.config({ cursor = { invisible = false } })' >/dev/null 2>&1
+hyprctl eval "hl.dispatch(hl.dsp.cursor.move({ x = $((x + 1)), y = $y }))" >/dev/null 2>&1
+hyprctl eval "hl.dispatch(hl.dsp.cursor.move({ x = $x, y = $y }))" >/dev/null 2>&1

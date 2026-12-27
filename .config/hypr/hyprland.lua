@@ -116,6 +116,9 @@ hl.config({
         -- ANR dialog: the default 5 missed pings fires on merely-busy apps
         -- (VS Code under load); 10 keeps the Terminate/Wait choice for real hangs.
         anr_missed_pings = 10,
+        -- Apply the global min_size window rule to tiled windows too, not only
+        -- floating ones.
+        size_limits_tiled = true,
         -- The compositor paints its own logo over the background until the first
         -- window maps; the wallpaper service already covers the desktop, so the
         -- logo only shows as an unwanted flash at session start.
@@ -161,6 +164,13 @@ hl.bind(mod .. " + F", hl.dsp.exec_cmd(mainBrowser))
 hl.bind(mod .. " + G", hl.dsp.exec_cmd(altBrowser))
 hl.bind(mod .. " + Y", hl.dsp.exec_cmd(musicApp))
 
+-- SUPER+SHIFT+M: re-arm the hardware cursor plane. aquamarine 0.16.0 can accept
+-- a cursor buffer and then drop it on every commit without telling the
+-- compositor, so the pointer stops being drawn while it still moves and clicks.
+-- Remove this bind and ~/.local/bin/hypr-cursor-fix once the installed
+-- aquamarine carries hyprwm/aquamarine#499.
+hl.bind(mod .. " + SHIFT + M", hl.dsp.exec_cmd("sh -c '$HOME/.local/bin/hypr-cursor-fix'"))
+
 -- Float decoration: border, frame and corner radius for every floating window.
 hl.window_rule({
     name     = "float-decorations",
@@ -185,6 +195,12 @@ hl.window_rule({
     name         = "pinned-border-active",
     match        = { pin = true, focus = true },
     border_color = palette.accent_tertiary,
+})
+-- Global minimum window size: no window can shrink below 50x50.
+hl.window_rule({
+    name     = "global-min-size",
+    match    = { class = ".*" },
+    min_size = { 50, 50 },
 })
 -- App-owned compositor rules are rendered into a directory beside this config, so
 -- a rule belonging to an app travels with that app. Mounted directly after the
