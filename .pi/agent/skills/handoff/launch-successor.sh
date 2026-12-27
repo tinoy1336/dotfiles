@@ -1,8 +1,13 @@
 #!/usr/bin/env bash
-# launch-successor — start a successor pi session with the crew-worker environment
-# stripped, so the successor is not born holding an identity another process owns.
+# launch-successor — start a PLAIN successor pi session with the crew-worker
+# environment stripped and PI_FOREMAN cleared, so the successor is neither born
+# holding an identity another process owns nor armed for a role it does not hold.
 #
-# Why this exists: a successor spawned through the shell of the session that
+# A successor is launched ONLY through spawn-successor.sh, which picks this script
+# for `--plain` and ~/.local/bin/pi-foreman for `--foreman`. Never call this script
+# for a foreman handoff: it clears PI_FOREMAN, so the successor comes up plain.
+#
+# Why the strip is needed: a successor spawned through the shell of the session that
 # launches it inherits that session's crew binding. Launched from a WORKER's shell,
 # the successor carries PI_SUBAGENT_CHILD / PI_SUBAGENT_PARENT_SESSION /
 # PI_SUBAGENT_EXTENSION_BINDINGS, io-guard resolves that
@@ -21,15 +26,49 @@
 # a handoff into a plain session — so it strips exactly those four names PLUS PI_FOREMAN,
 # and nothing else.
 #
-# Usage: launch-successor.sh <model> <handoff-path> [cwd]
+# Usage: launch-successor.sh [--dry-run] <model> <handoff-path> [cwd]
+#   --dry-run print the argv and the environment changes; exec nothing
 #   <model>   provider/id, e.g. deepseek/deepseek-flash
 #   <handoff> absolute path to the handoff markdown, passed as @file
 #   [cwd]     project directory the handoff is about (default: current directory)
 set -euo pipefail
 
-MODEL=${1:?usage: launch-successor.sh <model> <handoff-path> [cwd]}
-HANDOFF=${2:?usage: launch-successor.sh <model> <handoff-path> [cwd]}
-CWD=${3:-$PWD}
+die() {
+	printf 'launch-successor: %s\n' "$1" >&2
+	exit "${2:-2}"
+}
+
+usage() {
+	printf 'usage: launch-successor.sh [--dry-run] <model> <handoff-path> [cwd]\n' >&2
+	exit 2
+}
+
+dry_run=0
+positional=()
+for arg in "$@"; do
+	case $arg in
+	--dry-run) dry_run=1 ;;
+	-h | --help) usage ;;
+	-*) die "unknown option: $arg" ;;
+	*) positional+=("$arg") ;;
+	esac
+done
+
+((${#positional[@]} >= 2)) || usage
+MODEL=${positional[0]}
+HANDOFF=${positional[1]}
+CWD=${positional[2]:-$PWD}
+((${#positional[@]} <= 3)) || die "too many arguments: expected <model> <handoff-path> [cwd]"
+
+[[ -n $MODEL ]] || die "a model (provider/id) is required"
+[[ -n $HANDOFF ]] || die "a handoff path is required"
+[[ -f $HANDOFF ]] || die "handoff file not found: $HANDOFF" 5
+[[ -r $HANDOFF ]] || die "handoff file is not readable: $HANDOFF" 5
+
+stripped_present=()
+for name in PI_SUBAGENT PI_SUBAGENT_CHILD PI_SUBAGENT_PARENT_SESSION PI_SUBAGENT_EXTENSION_BINDINGS PI_FOREMAN; do
+	[[ -n ${!name-} ]] && stripped_present+=("$name")
+done
 
 unset PI_SUBAGENT
 unset PI_SUBAGENT_CHILD
@@ -45,6 +84,18 @@ unset PI_SUBAGENT_EXTENSION_BINDINGS
 unset PI_FOREMAN
 
 cd "$CWD"
+
+if ((dry_run == 1)); then
+	printf 'launch-successor: dry run — nothing was exec'"'"'d\n'
+	printf '  cwd            : %s\n' "$(pwd)"
+	printf '  env unset      : PI_SUBAGENT PI_SUBAGENT_CHILD PI_SUBAGENT_PARENT_SESSION PI_SUBAGENT_EXTENSION_BINDINGS PI_FOREMAN\n'
+	printf '  env was set    : %s\n' "${stripped_present[*]:-none of them were set}"
+	printf '  env never set  : PI_FOREMAN (foreman mode is armed only by pi-foreman)\n'
+	printf '  argv           :'
+	printf ' %q' pi --model "$MODEL" "@$HANDOFF"
+	printf '\n'
+	exit 0
+fi
 
 # This script does NOT detach. It strips those names and execs pi, and the
 # SPAWN FORM (SKILL.md step 4) is what keeps the successor alive: `setsid --fork nohup

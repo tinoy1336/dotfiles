@@ -21,9 +21,14 @@ Never anywhere else. Same dir every time.
 3. **Publish the crew** (foreman sessions that hold one) — see "Handing off a crew" below. Do this BEFORE spawning the successor, so the successor's very first `fleet adopt` has a sheet to read.
 4. **Spawn a fresh pi TUI session** (ONLY when the user explicitly asks) pointed at the handoff with the requested model, to save the user opening it manually:
    ```
-   setsid --fork nohup kitty --class handoff -e "$HOME/.pi/agent/skills/handoff/launch-successor.sh" \
-     "$MODEL" "$HANDOFF" "$CWD" >>"${TMPDIR:-/tmp}/handoff-spawn.log" 2>&1 </dev/null
+   setsid --fork nohup kitty --class handoff -e "$HOME/.pi/agent/skills/handoff/spawn-successor.sh" \
+     --foreman "$MODEL" "$HANDOFF" "$CWD" >>"${TMPDIR:-/tmp}/handoff-spawn.log" 2>&1 </dev/null
    ```
+   - **Role flag** — one command for both roles: `--foreman` when THIS session is a
+     foreman handing off its crew (step 3 published it), `--plain` for a plain session's
+     handoff. `spawn-successor.sh` refuses a call that passes neither or both, so a spawn
+     never guesses a role and never picks a launcher itself. Fix the flag on that one
+     command; never call `launch-successor.sh` or `pi-foreman` directly from a handoff.
    - **Never put `timeout` in front of it, and never run it under a foreground waiter.**
      `timeout` runs its child in its own process group and signals that group, so a
      `timeout N` that fires kills the window's process, the pty and pi with it. The
@@ -44,20 +49,22 @@ Never anywhere else. Same dir every time.
      window's pty died, and `setsid` on the pi invocation would additionally take pi out
      of the pty's session (no terminal Ctrl-C, no kernel SIGWINCH on a resize). The spawn
      form is the fix; a launcher-side detach is belt-and-braces at most.
-   - `PI_FOREMAN` is unset by this launcher: a successor launched from a worker's shell
-     inherits `PI_FOREMAN=1` from the session above it, and the fleet arms foreman mode
-     from that variable, so the successor would come up armed for the wrong role —
-     `PI_SUBAGENT_CHILD` is stripped and does not cover it. A crew handoff launches through
-     `~/.local/bin/pi-foreman`, which arms foreman mode explicitly (it exports
-     `PI_FOREMAN=1` after its own strip), so the inherited value must never decide it.
-     The four identity names are one list shared with `pi-foreman`; `PI_FOREMAN` is unset
-     by this launcher only.
+   - **Role is explicit, never inherited.** `spawn-successor.sh --plain` execs
+     `launch-successor.sh`, which strips the four identity names AND unsets `PI_FOREMAN`:
+     a successor launched from a worker's shell inherits `PI_FOREMAN=1` from the session
+     above it, and the fleet arms foreman mode from that variable, so it would come up
+     armed for the wrong role (`PI_SUBAGENT_CHILD` is stripped and does not cover it).
+     `spawn-successor.sh --foreman` execs `~/.local/bin/pi-foreman`, which performs the
+     same strip of the four identity names and THEN exports `PI_FOREMAN=1` outright, so
+     an inherited `PI_FOREMAN=0`, `true` or empty value cannot leave the successor
+     unarmed. The four identity names are one list in `launch-successor.sh` and
+     `pi-foreman`; change both together.
    - A spawn that did die young is re-issued in this same detached form, with the log
      file read first — the successor's frozen session file is the tell.
    - `$CWD` = the project dir the handoff is about (e.g. `/home/tinoy/dev/tinshell-rs`).
    - `$MODEL` = the requested model as `provider/id` (e.g. `deepseek/deepseek-flash`; take it from `pi --list-models` if unsure).
    - `$HANDOFF` = the absolute path to the handoff file (the `@file` makes it the new session's initial message).
-   - The launch goes through `launch-successor.sh`, NEVER a bare `bash -lc 'pi …'`: the script strips the crew identity from the environment (`PI_SUBAGENT`, `PI_SUBAGENT_CHILD`, `PI_SUBAGENT_PARENT_SESSION`, `PI_SUBAGENT_EXTENSION_BINDINGS`) plus `PI_FOREMAN`, and leaves `PI_SUBAGENT_PI_BINARY` and `PI_SUBAGENT_CACHE_RETENTION` alone. A successor that inherits a live worker's binding is refused every write for its whole life — and a worker-launched successor loses the subagents package entirely (`PI_SUBAGENT_CHILD=1` makes pi-subagents decline to register), so no crew verb works in it. If the successor must be a FOREMAN (a crew handoff), launch through `~/.local/bin/pi-foreman` instead once it is in place: it performs the same enumerated strip of the four identity names and then arms foreman mode itself. Those four names are one list in both — change both together.
+   - The launch goes through `spawn-successor.sh`, NEVER a bare `bash -lc 'pi …'`, and never a direct call to `launch-successor.sh` or `pi-foreman`: the script dispatches on the role flag to the one launcher that owns that environment. Both launchers strip the crew identity from the environment (`PI_SUBAGENT`, `PI_SUBAGENT_CHILD`, `PI_SUBAGENT_PARENT_SESSION`, `PI_SUBAGENT_EXTENSION_BINDINGS`) and leave `PI_SUBAGENT_PI_BINARY` and `PI_SUBAGENT_CACHE_RETENTION` alone. A successor that inherits a live worker's binding is refused every write for its whole life — and a worker-launched successor loses the subagents package entirely (`PI_SUBAGENT_CHILD=1` makes pi-subagents decline to register), so no crew verb works in it. `--foreman` is the crew-handoff path: it execs `~/.local/bin/pi-foreman`, which arms foreman mode itself. `--plain` execs `launch-successor.sh`, which clears `PI_FOREMAN`. `spawn-successor.sh --dry-run` prints the exact command and the launcher's resolved environment without launching anything.
    - Before spawning the window, send a `desktop_notify` heads-up (it opens a window / takes focus — intrusive action). Adapt the spawn for a different terminal/tmux if the user isn't on kitty.
 5. **Clock out — close your own kitty window.** A handoff is end-of-shift: you
 wrote the doc, opened the preview, spawned the successor, delivered your final
@@ -132,8 +139,9 @@ blocking kill mid-turn):
 A session that hands off a crew has no shell of its own — no `bash` in its tool set — so
 steps 4 and 5 are not run from inside it. A session that DOES have a shell runs the two
 command strings itself; the hire is for a session that has no shell. The session composes
-ONE exact command string per step, hires a worker to run it verbatim, and then reads the
-EFFECT back; the hire is not the work:
+ONE exact command string per step — step 4's `spawn-successor.sh` command, with
+`--foreman` for a foreman handoff and `--plain` otherwise — hires a worker to run it
+verbatim, and then reads the EFFECT back; the hire is not the work:
 
 - **spawn — prove the successor exists**: the worker's log line plus a window process
   (`pgrep -f "kitty --class handoff"`) plus a session file under
@@ -157,7 +165,11 @@ A handoff normally lets the CREW die with the session: the workers keep running 
 their own detached processes, but no new session can name them, because the name
 registry is per-session by design. Publishing a crew closes that gap.
 
-**Outgoing foreman** — if `fleet` action `roster` shows a crew, publish it as the
+**Outgoing foreman** — a crew handoff spawns its successor with step 4's single
+`spawn-successor.sh` command and `--foreman`: that execs `~/.local/bin/pi-foreman`,
+which exports `PI_FOREMAN=1` after stripping the four identity names, so the successor
+comes up armed as a foreman. A crew handoff never uses `--plain`, and never picks a
+launcher by hand. If `fleet` action `roster` shows a crew, publish it as the
 last fleet action before the spawn and before clocking out:
 
 ```
