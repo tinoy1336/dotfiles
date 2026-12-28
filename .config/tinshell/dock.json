@@ -5,6 +5,16 @@
   "appearance": {
     "menu": {
       "cornerRadius": 18
+    },
+    "ringColours": {
+      "ram": {
+        "rgb": [
+          0.20,
+          0.72,
+          0.55
+        ],
+        "alpha": 1
+      }
     }
   },
   "screengrab": {
