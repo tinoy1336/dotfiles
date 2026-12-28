@@ -1,0 +1,15 @@
+# Checks whether the installed Chromium has reached M161, the release that
+# contains the hybrid Wayland linear-dmabuf fix (commit 409b88139131), and
+# notifies once when it has so native-Wayland NVIDIA offload can be retried.
+# The notification is critical so it waits for a click; everything it asks for
+# is retry and removal work, so it retires with the register it is on.
+#
+# Driven by chromium-161-watch.timer: at boot and every 6h, which catches an
+# occasional `yup` without hooking the package manager.
+
+[Unit]
+Description=Watch for Chromium M161 with the Wayland linear-dmabuf fix
+
+[Service]
+Type=oneshot
+ExecStart=/home/tinoy/.local/bin/chromium-161-watch

@@ -1,0 +1,89 @@
+#!/usr/bin/env bash
+# chromium-161-watch — raise a sticky notification once the installed Chromium
+# reaches M161, the release that contains the hybrid Wayland linear-dmabuf fix
+# (commit 409b88139131), so the native-Wayland NVIDIA offload workaround can be
+# retried.
+#
+# The check is a major-version floor: M161 stable starts at 161.0.x, so the
+# installed package version is compared against 161 with vercmp. The answer is
+# cached against the installed version, so a repeated run at the same package
+# version does no work.
+#
+# The notification is critical on purpose: the daemon ignores client timeouts,
+# and critical is the tier that waits for a click, which keeps a one-shot
+# signal impossible to miss on a machine that is only updated now and then.
+#
+# Flags:
+#   --dry-run   decide and print, never notify
+set -euo pipefail
+
+FIX_MAJOR=161
+FIX_COMMIT=409b88139131
+
+dry_run=0
+case "${1:-}" in
+  --dry-run) dry_run=1 ;;
+  '') ;;
+  *)
+    echo "usage: chromium-161-watch [--dry-run]" >&2
+    exit 2
+    ;;
+esac
+
+state_dir="${XDG_STATE_HOME:-$HOME/.local/state}/chromium-161-watch"
+state_file="$state_dir/state"
+
+log() { printf '%s\n' "$*"; }
+
+installed_pkg=$(pacman -Q chromium 2>/dev/null) || {
+  log "chromium is not installed, nothing to check"
+  exit 0
+}
+installed_version=${installed_pkg#* }
+installed_version=${installed_version%-*}
+
+mkdir -p "$state_dir"
+checked_version=''
+notified_version=''
+if [ -f "$state_file" ]; then
+  # shellcheck disable=SC1090
+  . "$state_file"
+fi
+
+if [ "$installed_version" = "$checked_version" ]; then
+  log "installed Chromium $installed_version already checked"
+  exit 0
+fi
+
+save_state() {
+  printf 'checked_version=%s\nnotified_version=%s\n' \
+    "$1" "$2" >"$state_file"
+}
+
+if [ "$(vercmp "$installed_version" "$FIX_MAJOR")" -lt 0 ]; then
+  if [ "$dry_run" -eq 0 ]; then
+    save_state "$installed_version" "$notified_version"
+  fi
+  log "installed Chromium $installed_version predates M$FIX_MAJOR"
+  exit 0
+fi
+
+if [ "$notified_version" = "$installed_version" ]; then
+  if [ "$dry_run" -eq 0 ]; then
+    save_state "$installed_version" "$notified_version"
+  fi
+  log "installed Chromium $installed_version is M$FIX_MAJOR or newer, already notified"
+  exit 0
+fi
+
+msg="Chromium $installed_version is M$FIX_MAJOR or newer and contains the hybrid Wayland linear-dmabuf fix (commit $FIX_COMMIT).
+Native-Wayland NVIDIA offload can be retried now. If it works, remove the workaround and this watcher (systemctl --user disable --now chromium-161-watch.timer)."
+
+if [ "$dry_run" -eq 1 ]; then
+  log "would notify: $msg"
+  exit 0
+fi
+
+notify-send -u critical -i dialog-information "Chromium M$FIX_MAJOR is installed" "$msg"
+save_state "$installed_version" "$installed_version"
+log "notified for Chromium $installed_version"
