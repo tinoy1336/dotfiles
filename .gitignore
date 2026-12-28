@@ -468,6 +468,9 @@ __pycache__/
 # research reports rather than a skill the agent runs
 !/.pi/agent/skills/
 /.pi/agent/skills/foreman/
+# handoff worker reports are run artifacts, not skill content; the tracked
+# scripts and SKILL.md stay included, only report markdown is hidden
+/.pi/agent/skills/handoff/*-report.md
 # the generated theme the settings select: the file is rendered from the house
 # palette, so a restore needs it; the directory is re-included only so the file
 # line below can reach it, and any other file written there stays ignored
