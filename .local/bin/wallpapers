@@ -379,7 +379,7 @@ current_wallpaper() {
 }
 
 fit_set() {
-    local mode="$1" tmp
+    local mode="$1" tmp meta
     case "$mode" in
         crop | fit | stretch | no) ;;
         *) die "unknown fit mode: $mode (expected crop, fit, stretch or no)" ;;
@@ -396,7 +396,19 @@ fit_set() {
     fi
     log "wallpaper fit: $mode"
     if current_wallpaper; then
-        apply_file "$REPLY"
+        local current="$REPLY"
+        apply_file "$current"
+        publish_greeter_wallpaper "$current" || true
+    else
+        meta="$GREETER_USERS_DIR/$(wallpaper_user).json"
+        if [ -f "$meta" ]; then
+            tmp="$GREETER_USERS_DIR/.$(wallpaper_user).json.tmp"
+            if printf '{"fit":"%s"}\n' "$mode" >"$tmp" && mv -f "$tmp" "$meta"; then
+                chmod 644 "$meta" 2>/dev/null || true
+            else
+                rm -f -- "$tmp"
+            fi
+        fi
     fi
 }
 
@@ -417,10 +429,20 @@ apply_file() {
 }
 
 # The login wallpaper the greeter paints before login (greeter-owned, mode
-# 666, so the session user writes it without root).
+# 666, so the session user writes it without root). The per-user keyed copy
+# under users/ lets login and lock follow the active username.
 # TINSHELL_GREETER_WALLPAPER names another path for a caller that must not touch
 # the live login input.
 GREETER_WALLPAPER="${TINSHELL_GREETER_WALLPAPER:-/etc/greetd/tinshell-greeter/wallpaper.png}"
+GREETER_USERS_DIR="${TINSHELL_GREETER_USERS_DIR:-/etc/greetd/tinshell-greeter/users}"
+
+wallpaper_user() {
+    local user="${SUDO_USER:-${USER:-$(id -un)}}"
+    case "$user" in
+        ""|.|..|*/*) user="$(id -un)" ;;
+    esac
+    printf '%s' "$user"
+}
 
 # Publish $1 as the login wallpaper. The copy failing leaves the PREVIOUS image
 # at the login screen, so the failure is named on stderr and the caller exits
@@ -428,7 +450,10 @@ GREETER_WALLPAPER="${TINSHELL_GREETER_WALLPAPER:-/etc/greetd/tinshell-greeter/wa
 # greeter deployment has no login wallpaper to refresh — that is stated once
 # and is not a failure.
 publish_greeter_wallpaper() {
-    local src="$1" err
+    local src="$1" err user dest_dir fit tmp meta
+    fit_read
+    fit="$REPLY"
+    user="$(wallpaper_user)"
     if [ ! -d "$(dirname "$GREETER_WALLPAPER")" ]; then
         log "greeter wallpaper: no deployment at $(dirname "$GREETER_WALLPAPER") — not synced"
         return 0
@@ -438,12 +463,34 @@ publish_greeter_wallpaper() {
             "$src" "$(basename "$GREETER_WALLPAPER")" >&2
         return 1
     fi
-    if ! err="$(cp -f "$src" "$GREETER_WALLPAPER" 2>&1)"; then
+    if ! err="$(mkdir -p "$GREETER_USERS_DIR" 2>&1)"; then
+        printf 'wallpapers: greeter wallpaper NOT synced — cannot create %s (%s)\n' \
+            "$GREETER_USERS_DIR" "${err:-mkdir failed}" >&2
+        return 1
+    fi
+    dest_dir="$GREETER_USERS_DIR"
+    if ! err="$(cp -f "$src" "$dest_dir/.$user.png.tmp" 2>&1)" || \
+       ! err="$(chmod 644 "$dest_dir/.$user.png.tmp" 2>&1)" || \
+       ! err="$(mv -f "$dest_dir/.$user.png.tmp" "$dest_dir/$user.png" 2>&1)"; then
+        rm -f -- "$dest_dir/.$user.png.tmp"
         printf 'wallpapers: greeter wallpaper NOT synced — %s NOT replaced (%s); login keeps the previous image\n' \
+            "$dest_dir/$user.png" "${err:-publish failed}" >&2
+        return 1
+    fi
+    meta="$dest_dir/$user.json"
+    tmp="$dest_dir/.$user.json.tmp"
+    if ! printf '{"fit":"%s"}\n' "$fit" >"$tmp" || ! mv -f "$tmp" "$meta"; then
+        rm -f -- "$tmp"
+        printf 'wallpapers: greeter wallpaper fit NOT updated — %s (%s)\n' "$meta" "${err:-write failed}" >&2
+        return 1
+    fi
+    chmod 644 "$meta" 2>/dev/null || true
+    if ! err="$(cp -f "$src" "$GREETER_WALLPAPER" 2>&1)"; then
+        printf 'wallpapers: greeter fallback wallpaper NOT updated — %s NOT replaced (%s); login keeps the previous image\n' \
             "$GREETER_WALLPAPER" "${err:-cp failed}" >&2
         return 1
     fi
-    log "greeter wallpaper: $GREETER_WALLPAPER <- $src"
+    log "greeter wallpaper: $dest_dir/$user.png <- $src"
     return 0
 }
 
@@ -521,6 +568,10 @@ set_wallpaper() {
 }
 
 unset_wallpaper() {
+    local user dir
+    user="$(wallpaper_user)"
+    dir="$GREETER_USERS_DIR"
+    rm -f -- "$dir/$user.png" "$dir/$user.json"
     for _ in $(seq 1 10); do
         if awww clear 2>/dev/null; then
             log "Cleared: current wallpaper removed"
@@ -556,7 +607,10 @@ timer_status() {
 # a visible swap to a random image. The 10-min rotation timer randomizes
 # later.
 apply_greeter() {
-    local pick="$GREETER_WALLPAPER"
+    local user user_pick pick="$GREETER_WALLPAPER"
+    user="$(wallpaper_user)"
+    user_pick="$GREETER_USERS_DIR/$user.png"
+    [ -f "$user_pick" ] && pick="$user_pick"
     [ -f "$pick" ] || die "greeter wallpaper missing: $pick"
     # Instant (no fade) + fast retry: the login handoff must paint the SAME
     # wallpaper the greeter showed as quickly as possible (the daemon may
