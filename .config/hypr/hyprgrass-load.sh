@@ -33,9 +33,19 @@ hyprctl plugin load "$PLUGIN" >/dev/null 2>&1 || true   # already loaded on re-r
 # `hyprctl plugin list` first, not by lengthening this.
 sleep 0.2  # let the plugin register its options/dispatchers
 
-# sensitivity 4.0 is the recommendation for tablet screens
-hyprctl eval "hl.config({ plugin = { hyprgrass = { sensitivity = 4.0, long_press_delay = 400 } } })" >/dev/null 2>&1 || true
+# sensitivity 4.0 is the recommendation for tablet screens.
+# resize_on_border_long_press is disabled so the one-finger long-press bind below
+# does not lose to the default border/gap resize gesture.
+hyprctl eval "hl.config({ plugin = { hyprgrass = { sensitivity = 4.0, long_press_delay = 400, resize_on_border_long_press = false } } })" >/dev/null 2>&1 || true
 
 # 3-finger swipe anywhere on the touchscreen = 1:1 workspace swipe; hyprgrass's
 # duplicate-guard rejects a second bind of the same gesture.
 hyprctl eval "hl.plugin.hyprgrass.gesture({ pattern = { kind = 'swipe', fingers = 3, direction = 'horizontal' }, action = 'workspace' })" >/dev/null 2>&1 || true
+
+# One-finger hold on the touchscreen = right click at the touch point. mouse = true
+# makes hyprgrass warp the pointer to the gesture centre and pass press/release
+# state, so the right button is held until the finger lifts.
+hyprctl eval "hl.plugin.hyprgrass.bind({ pattern = { kind = 'longpress', fingers = 1 }, mouse = true, action = hl.dsp.send_shortcut({ mods = '', key = 'mouse:273' }) })" >/dev/null 2>&1 || true
+
+# Two-finger pinch is left unbound so no hyprgrass gesture claims it and native
+# touchscreen pinch events reach apps.
