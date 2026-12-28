@@ -176,6 +176,9 @@
 /.local/bin/sudo-approve-password-cat
 # the clients' shared library, sourced from beside its sources in that tree
 /.local/bin/lib/promptd-client.sh
+# third-party analysis tools installed outside the home tree; not configuration
+/.local/bin/jscpd
+/.local/bin/lizard
 
 # --- 5. hygiene inside every re-included tree ---------------------------------
 **/node_modules/
