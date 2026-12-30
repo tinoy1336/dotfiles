@@ -2,13 +2,10 @@
 """Disable the keyboard backlight in tablet mode and restore it in laptop mode.
 
 The Asus convertible's SW_TABLET_MODE switch is emitted by the "Asus WMI
-hotkeys" input device (asus_nb_wmi tablet_mode_sw=2). The raw switch also
-reads flipped while the machine is rotated to portrait, so the tablet latch
-matches auto-rotate: entering tablet requires the switch plus a tilted screen
-(accel_3d), debounced briefly; the tilt latches when first seen, so bringing
-the folded screen upright during the debounce does not cancel the fold, while
-clearing the switch before the debounce expires does. Leaving requires the
-switch cleared and the screen back to landscape-upright.
+hotkeys" input device (asus_nb_wmi tablet_mode_sw=2). Tablet mode follows that
+raw switch with no accelerometer gate: the switch is the tablet-mode truth,
+entering waits for it to stay on for the debounce window, and clearing it
+exits immediately and restores the saved brightness.
 
 The switch is read through blocking evdev events with a signal-aware wake pipe;
 there is no periodic poll while the machine sits in laptop mode. The keyboard
@@ -41,9 +38,7 @@ EV_SW = 0x05
 SW_TABLET_MODE = 0x01
 INPUT_EVENT = struct.Struct("@llHHi")
 INPUT_DEVICES = "/proc/bus/input/devices"
-IIO_DIR = "/sys/bus/iio/devices"
 DEFAULT_LED_DIR = "/sys/class/leds/asus::kbd_backlight"
-DEFAULT_ACCEL_NAME = "accel_3d"
 LEVEL_NAMES = {0: "off", 1: "low", 2: "med", 3: "high"}
 
 
@@ -77,29 +72,6 @@ def find_switch_device():
                         return "/dev/input/" + match.group(0)
     except OSError:
         return None
-    return None
-
-
-def find_accel_device():
-    override = env_path("TABLET_KBD_ACCEL")
-    if override:
-        return override
-    try:
-        names = sorted(os.listdir(IIO_DIR))
-    except OSError:
-        return None
-    for name in names:
-        candidate = os.path.join(IIO_DIR, name)
-        try:
-            with open(os.path.join(candidate, "name")) as handle:
-                if handle.read().strip() == DEFAULT_ACCEL_NAME:
-                    return candidate
-        except OSError:
-            continue
-    for name in names:
-        candidate = os.path.join(IIO_DIR, name)
-        if os.path.exists(os.path.join(candidate, "in_accel_x_raw")):
-            return candidate
     return None
 
 
@@ -243,39 +215,13 @@ def read_initial_switch(fd):
 
 
 class Listener:
-    def __init__(self, switch_path, switch_fd, accel_path):
+    def __init__(self, switch_path, switch_fd):
         self.switch_path = switch_path
         self.switch_fd = switch_fd
-        self.accel_path = accel_path
-        self.accel_warned = False
         self.switch_on = False
         self.latched = False
         self.pending_until = None
         self.debounce = float(os.environ.get("TABLET_KBD_DEBOUNCE", "0.5"))
-        self.pending_poll = float(os.environ.get("TABLET_KBD_POLL", "0.5"))
-
-    def accel_state(self):
-        if not self.accel_path:
-            if not self.accel_warned:
-                self.accel_warned = True
-                log("accelerometer not found; using the raw tablet switch")
-            return None
-        try:
-            with open(os.path.join(self.accel_path, "in_accel_x_raw")) as fx:
-                x = int(fx.read().strip())
-            with open(os.path.join(self.accel_path, "in_accel_y_raw")) as fy:
-                y = int(fy.read().strip())
-            with open(os.path.join(self.accel_path, "in_accel_z_raw")) as fz:
-                z = int(fz.read().strip())
-        except (OSError, ValueError) as error:
-            if not self.accel_warned:
-                self.accel_warned = True
-                log(f"accelerometer unreadable ({error}); using the raw tablet switch")
-            return None
-        magnitude = (x * x + y * y + z * z) ** 0.5
-        if magnitude <= 5:
-            return None
-        return (abs(z) / magnitude > 0.5, abs(y) / magnitude > 0.7 and abs(z) / magnitude < 0.5)
 
     def enter_tablet(self):
         current = read_brightness()
@@ -308,18 +254,12 @@ class Listener:
 
     def apply_initial(self):
         self.switch_on = read_initial_switch(self.switch_fd)
-        accel = self.accel_state()
-        if accel is None:
-            tilted, upright = True, True
-        else:
-            tilted, upright = accel
-        device = self.accel_path or "none"
         log(
-            f"switch={self.switch_path or 'missing'} accel={device} "
+            f"switch={self.switch_path or 'missing'} "
             f"led={os.path.join(led_dir(), 'brightness')} initial_switch={int(self.switch_on)}"
         )
         saved = load_saved()
-        if self.switch_on and (tilted or saved is not None):
+        if self.switch_on:
             self.latched = True
             current = read_brightness()
             if current is None:
@@ -349,44 +289,33 @@ class Listener:
             log("initial laptop state; backlight untouched")
 
     def evaluate(self, now, initial=False):
-        accel = self.accel_state()
-        if accel is None:
-            tilted, upright = True, True
-        else:
-            tilted, upright = accel
         if self.latched:
-            if not self.switch_on and upright:
+            if not self.switch_on:
                 self.latched = False
                 self.pending_until = None
                 self.leave_tablet()
             return
         if self.switch_on:
-            if self.pending_until is not None:
-                if now >= self.pending_until:
-                    self.latched = True
-                    self.pending_until = None
-                    self.enter_tablet()
+            if initial or self.debounce <= 0:
+                self.latched = True
+                self.pending_until = None
+                self.enter_tablet()
                 return
-            if tilted:
-                if initial or self.debounce <= 0:
-                    self.latched = True
-                    self.enter_tablet()
-                    return
+            if self.pending_until is None:
                 self.pending_until = now + self.debounce
                 log(f"tablet switch pending for {self.debounce:.2f}s")
+            elif now >= self.pending_until:
+                self.latched = True
+                self.pending_until = None
+                self.enter_tablet()
             return
         if self.pending_until is not None:
             self.pending_until = None
             log("tablet switch canceled before debounce elapsed")
 
     def timeout(self):
-        now = time.monotonic()
         if self.pending_until is not None:
-            return max(0.0, self.pending_until - now)
-        if self.switch_on and not self.latched:
-            return self.pending_poll
-        if self.latched and not self.switch_on:
-            return self.pending_poll
+            return max(0.0, self.pending_until - time.monotonic())
         return None
 
     def stop(self):
@@ -431,8 +360,7 @@ def main():
     except OSError as error:
         log(f"cannot open tablet switch {switch_path}: {error}")
         return 1
-    accel_path = find_accel_device()
-    listener = Listener(switch_path, switch_fd, accel_path)
+    listener = Listener(switch_path, switch_fd)
 
     wake_r, wake_w = os.pipe()
     os.set_blocking(wake_w, False)
