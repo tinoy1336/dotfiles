@@ -5,8 +5,10 @@ The Asus convertible's SW_TABLET_MODE switch is emitted by the "Asus WMI
 hotkeys" input device (asus_nb_wmi tablet_mode_sw=2). The raw switch also
 reads flipped while the machine is rotated to portrait, so the tablet latch
 matches auto-rotate: entering tablet requires the switch plus a tilted screen
-(accel_3d), debounced briefly; leaving requires the switch cleared and the
-screen back to landscape-upright.
+(accel_3d), debounced briefly; the tilt latches when first seen, so bringing
+the folded screen upright during the debounce does not cancel the fold, while
+clearing the switch before the debounce expires does. Leaving requires the
+switch cleared and the screen back to landscape-upright.
 
 The switch is read through blocking evdev events with a signal-aware wake pipe;
 there is no periodic poll while the machine sits in laptop mode. The keyboard
@@ -16,9 +18,11 @@ through `asusctl leds set` (asusd writes the sysfs value as root over the
 system bus).
 
 State is kept in `$XDG_RUNTIME_DIR/tablet-kbd-backlight.state` so a service
-restart while folded keeps the original brightness. A backlight already at 0
-is treated as no-op: nothing is saved and no write happens in either direction.
-Stop/exit while in tablet restores the saved on-state when one exists.
+restart while folded keeps the original brightness and recognises the folded
+state even when the screen is held upright. A backlight already at 0 is
+treated as no-op: nothing is saved and no write happens in either direction.
+Stop/exit while in tablet restores the saved on-state when one exists, leaving
+the saved file for the next start to reconcile.
 """
 
 import fcntl
@@ -314,10 +318,10 @@ class Listener:
             f"switch={self.switch_path or 'missing'} accel={device} "
             f"led={os.path.join(led_dir(), 'brightness')} initial_switch={int(self.switch_on)}"
         )
-        if self.switch_on and tilted:
+        saved = load_saved()
+        if self.switch_on and (tilted or saved is not None):
             self.latched = True
             current = read_brightness()
-            saved = load_saved()
             if current is None:
                 return
             if current == 0:
@@ -334,8 +338,7 @@ class Listener:
                 log("initial tablet state; backlight off write failed")
             return
         # Initial laptop mode: restore a pending saved state left by a crash
-        # while tablet, otherwise leave the backlight untouched.
-        saved = load_saved()
+        # or stop while tablet, otherwise leave the backlight untouched.
         if saved is not None:
             if write_brightness(saved):
                 clear_saved()
@@ -357,19 +360,20 @@ class Listener:
                 self.pending_until = None
                 self.leave_tablet()
             return
-        if self.switch_on and tilted:
-            if initial or self.debounce <= 0:
-                self.latched = True
-                self.pending_until = None
-                self.enter_tablet()
+        if self.switch_on:
+            if self.pending_until is not None:
+                if now >= self.pending_until:
+                    self.latched = True
+                    self.pending_until = None
+                    self.enter_tablet()
                 return
-            if self.pending_until is None:
+            if tilted:
+                if initial or self.debounce <= 0:
+                    self.latched = True
+                    self.enter_tablet()
+                    return
                 self.pending_until = now + self.debounce
                 log(f"tablet switch pending for {self.debounce:.2f}s")
-            elif now >= self.pending_until:
-                self.latched = True
-                self.pending_until = None
-                self.enter_tablet()
             return
         if self.pending_until is not None:
             self.pending_until = None
@@ -390,7 +394,6 @@ class Listener:
             saved = load_saved()
             if saved is not None:
                 if write_brightness(saved):
-                    clear_saved()
                     log(f"service stopped in tablet mode; restored brightness {saved}")
                 else:
                     log(f"service stopped in tablet mode; restoring brightness {saved} failed")
