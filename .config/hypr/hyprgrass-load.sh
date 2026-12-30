@@ -33,10 +33,10 @@ hyprctl plugin load "$PLUGIN" >/dev/null 2>&1 || true   # already loaded on re-r
 # `hyprctl plugin list` first, not by lengthening this.
 sleep 0.2  # let the plugin register its options/dispatchers
 
-# sensitivity 4.0 is the recommendation for tablet screens.
+# sensitivity 25 cancels the one-finger long press on smaller scrub movement.
 # resize_on_border_long_press is disabled so the one-finger long-press bind below
 # does not lose to the default border/gap resize gesture.
-hyprctl eval "hl.config({ plugin = { hyprgrass = { sensitivity = 4.0, long_press_delay = 400, resize_on_border_long_press = false } } })" >/dev/null 2>&1 || true
+hyprctl eval "hl.config({ plugin = { hyprgrass = { sensitivity = 25, long_press_delay = 400, resize_on_border_long_press = false } } })" >/dev/null 2>&1 || true
 
 # 3-finger swipe anywhere on the touchscreen = 1:1 workspace swipe; hyprgrass's
 # duplicate-guard rejects a second bind of the same gesture.
