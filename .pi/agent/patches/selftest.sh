@@ -72,7 +72,6 @@ SEED_FILES=(
 	"$FIXTURES/pi-subagents/pre-patch/index.js.$SUB_SEED_VERSION"
 	"$FIXTURES/pi-subagents/pre-patch/native-supervisor-channel.js.$SUB_SEED_VERSION"
 	"$FIXTURES/context-mode/pre-patch/index.js.$CONTEXT_SEED_VERSION"
-	"$FIXTURES/context-mode/pre-patch/README.md.$CONTEXT_SEED_VERSION"
 )
 SEEDS_MISSING=""
 for seed in "${SEED_FILES[@]}"; do
@@ -177,7 +176,6 @@ cp -p "$FIXTURES/pi-subagents/pre-patch/async-job-tracker.js.$SUB_SEED_VERSION" 
 cp -p "$FIXTURES/pi-subagents/pre-patch/index.js.$SUB_SEED_VERSION" "$WORK/mirror/pi-subagents/bundle/index.js"
 cp -p "$FIXTURES/pi-subagents/pre-patch/native-supervisor-channel.js.$SUB_SEED_VERSION" "$WORK/mirror/pi-subagents/src/intercom/native-supervisor-channel.js"
 cp -p "$FIXTURES/context-mode/pre-patch/index.js.$CONTEXT_SEED_VERSION" "$WORK/mirror/context-mode/pi/index.js"
-cp -p "$FIXTURES/context-mode/pre-patch/README.md.$CONTEXT_SEED_VERSION" "$WORK/mirror/context-mode/README.md"
 cp -p "$TODO_PKG/package.json" "$WORK/mirror/@juicesharp/rpiv-todo/package.json"
 cp -p "$SUB_PKG/package.json" "$WORK/mirror/pi-subagents/package.json"
 cp -p "$CONTEXT_PKG/package.json" "$WORK/mirror/context-mode/package.json"
@@ -225,8 +223,7 @@ for pair in \
 	"$WORK/mirror/pi-subagents/src/runs/background/async-job-tracker.js:$SUB_PKG/src/runs/background/async-job-tracker.js" \
 	"$WORK/mirror/pi-subagents/bundle/index.js:$SUB_PKG/bundle/index.js" \
 	"$WORK/mirror/pi-subagents/src/intercom/native-supervisor-channel.js:$SUB_PKG/src/intercom/native-supervisor-channel.js" \
-	"$WORK/mirror/context-mode/pi/index.js:$CONTEXT_PKG/pi/index.js" \
-	"$WORK/mirror/context-mode/README.md:$CONTEXT_PKG/README.md"; do
+	"$WORK/mirror/context-mode/pi/index.js:$CONTEXT_PKG/pi/index.js"; do
 	mirror="${pair%%:*}"
 	installed="${pair#*:}"
 	if [ "$(hash "$mirror")" = "$(hash "$installed")" ]; then
@@ -317,6 +314,38 @@ else
 	if [ -z "$unverifiable" ] && [ -z "$missing_dirs" ]; then
 		ok "the trigger watches every directory that holds a patched file ($(printf '%s\n' "$resolved" | grep -c '^TARGET') target file(s), $(printf '%s\n' "$watched" | wc -l) watched path(s))"
 	fi
+fi
+
+# --- scenario 5: patch text already in the tree, marker spec stale -----------------
+# A patch whose text is already present while its marker spec names text the patch no
+# longer adds is not a failed patch: nothing is left to apply, and the entry must be
+# reported in the run summary instead of raising a critical failure. The mirror here
+# holds the patched bytes already and the manifest asks for a marker that is absent.
+mkdir -p "$WORK/stale/pkg"
+printf 'alpha\nbeta\ngamma\n' > "$WORK/stale/pkg/file.txt"
+cat > "$WORK/stale/patch.diff" <<'PATCH'
+--- a/file.txt
++++ b/file.txt
+@@ -1,2 +1,3 @@
+ alpha
+ beta
++gamma
+PATCH
+printf 'stale-marker\t%s\t%s\t%s\n' "$WORK/stale/pkg" "$WORK/stale/patch.diff" "file.txt|marker the patch no longer adds|1" > "$WORK/stale.conf"
+if run_applier "$WORK/stale.conf" > "$WORK/s5.out" 2>&1; then
+	ok "a patch already present with a stale marker spec exits 0"
+else
+	no "a patch already present with a stale marker spec failed: $(tr '\n' ' ' < "$WORK/s5.out")"
+fi
+if grep -qF 'marker spec stale' "$WORK/apply.log"; then
+	ok "the stale marker spec is named in the log"
+else
+	no "the stale marker spec was not named in the log"
+fi
+if [ ! -f "$WORK/FAILED" ]; then
+	ok "a stale marker spec writes no FAILED record"
+else
+	no "a stale marker spec wrote a FAILED record: $(tr '\n' ' ' < "$WORK/FAILED")"
 fi
 
 printf '\n%s\n' "selftest: $pass passed, $fail failed"

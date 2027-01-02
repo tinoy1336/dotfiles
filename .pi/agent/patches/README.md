@@ -51,8 +51,12 @@ rather than assumed. A stale copy also makes a rollback restore the wrong bytes.
    15 seconds apart. Only a settled tree can fail. The apply state is read a SECOND time once
    the dry run passes: a tree that now carries the markers is applied, and the run is a
    no-op, and a dry run that reversed against an already-patched file while the markers still
-   read absent is reported instead of being applied backwards (retried first while the
-   package is still being written);
+   read absent is CHECKED for whether the patch text is already present (a reverse dry run
+   that exits 0): then there is nothing to apply, the entry is listed in the run summary as
+   a stale marker spec, and no failure is raised. Only a reversal that cannot be explained
+   that way is reported, never applied backwards (retried first while the package is still
+   being written). Marker specs name code the patch adds, never documentation the upstream
+   package edits freely: a README hunk is what broke the context-mode entry on an update;
 4. stages copies of the target files and re-hashes each one against the bytes the dry run
    validated — a copy that differs means the package was rewritten mid-entry, and the patch
    would land on a base it was never checked against, so the entry is read again. It then
@@ -71,6 +75,8 @@ The entries re-applied by one run are announced together, in a single notificati
 update rewrites several packages at once, and a popup per patch buries the ones that matter.
 
 Exit status is 0 when every entry is applied (or was already), 1 when any entry failed.
+A patch whose text is already in the installed tree while its markers miss is not a
+failure: the run says so in its summary and exits 0.
 
 ### Failure behaviour
 
@@ -91,7 +97,7 @@ A patch that cannot apply against a settled tree is never forced:
 |---|---|
 | `apply-patches.sh` | the applier |
 | `managed-patches.conf` | which patches to keep applied, and their marker specs |
-| `selftest.sh` | self-test: a moved target must fail safely, and every entry the manifest registers for the mirrored packages (`@juicesharp/rpiv-todo`, `pi-subagents`, `context-mode`) must patch a pristine mirror to the installed bytes (the mirror's manifest is built from `managed-patches.conf`, the mirror is seeded from the installed version's pre-patch copies, a missing seed stops the test and names the version, and a guard fails when a registered entry is not mirrored); every package directory the manifest names must appear in the watch list the user manager reports for `pi-patch-apply.path` (`systemctl --user show pi-patch-apply.path -p Paths`), so a package registered without a watch entry fails here and names the package instead of being rewritten unpatched; and every directory that holds a file a registered patch targets must appear in that same list, resolved from the patch's `+++ b/` headers rather than from the table above, so a nested target whose directory is unwatched fails here and names the directory and the entries it serves, a target that cannot be resolved fails as unverifiable instead of passing quietly, and a watch list that cannot be read fails rather than skipping the assertion |
+| `selftest.sh` | self-test: a moved target must fail safely; a patch already present with a stale marker spec must exit 0, name the stale spec in the log and write no `FAILED`; and every entry the manifest registers for the mirrored packages (`@juicesharp/rpiv-todo`, `pi-subagents`, `context-mode`) must patch a pristine mirror to the installed bytes (the mirror's manifest is built from `managed-patches.conf`, the mirror is seeded from the installed version's pre-patch copies, a missing seed stops the test and names the version, and a guard fails when a registered entry is not mirrored); every package directory the manifest names must appear in the watch list the user manager reports for `pi-patch-apply.path` (`systemctl --user show pi-patch-apply.path -p Paths`), so a package registered without a watch entry fails here and names the package instead of being rewritten unpatched; and every directory that holds a file a registered patch targets must appear in that same list, resolved from the patch's `+++ b/` headers rather than from the table above, so a nested target whose directory is unwatched fails here and names the directory and the entries it serves, a target that cannot be resolved fails as unverifiable instead of passing quietly, and a watch list that cannot be read fails rather than skipping the assertion |
 | `verify-deepseek-cost.mjs` | installed-bytes check for `@tinoy/pi-deepseek-cost`, kept after its patch retired: loads the installed module in place through jiti (node's type stripping refuses a real path under `node_modules`) and asserts the label shapes and the dropped-zero boundaries against fixed instants. Exit 0 = every case matched |
 | `apply.log` | append-only record of every run, with dry-run output on failure (trimmed to the last 1000 lines past 2000) |
 | `FAILED` | present only while the last run had a failure |

@@ -122,6 +122,10 @@ failures=0
 restored=0
 failed_written=0
 applied_names=""
+# Entries whose patch text is already in the installed tree while the manifest's markers
+# read absent: the code is there, only the marker spec is stale. Reported in the run
+# summary, never as a failed patch.
+stale_markers=""
 
 # FAILED describes the whole run, so the first record creates it and later ones append
 # instead of replacing the earlier finding.
@@ -210,6 +214,16 @@ apply_entry() { # name package-dir patch-file marker-spec
 				attempt=$((attempt + 1))
 				sleep "$TRANSIENT_WAIT"
 				continue
+			fi
+			# A clean reversal means the patch text is already in the installed tree and
+			# only the manifest's marker spec missed it (upstream absorbed the change, or
+			# the marker names text the patch no longer adds). That is not a failed
+			# patch: nothing to re-apply, so the entry is reported as stale in the run
+			# summary instead of raising a critical failure.
+			if patch -p1 --batch --fuzz=0 --dry-run -R -d "$pkg" < "$patchfile" >/dev/null 2>&1; then
+				stale_markers="$stale_markers${stale_markers:+, }$name"
+				say "ok      $name: patch text already present in $pkg, marker spec stale ($(marker_state "$pkg" "$spec"))"
+				return
 			fi
 			record_failure "$name" "the patch reverses against $pkg and its markers do not read applied" "$dryout"
 			return
@@ -334,7 +348,7 @@ fi
 
 if [ "$failures" -eq 0 ]; then
 	rm -f "$FAILED"
-	say "run complete: $entries managed, $restored applied now, 0 failures"
+	say "run complete: $entries managed, $restored applied now, 0 failures${stale_markers:+ (stale marker specs: $stale_markers)}"
 	exit 0
 fi
 say "run complete: $entries managed, $restored applied now, $failures FAILED (see $FAILED and $LOG)"
